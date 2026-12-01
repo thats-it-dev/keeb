@@ -6,6 +6,7 @@ import { Sync, emptyState, type SyncState, type SyncStore } from "../src/atproto
 import { Account, type AccountHost } from "../src/app/account.ts";
 import type { Session } from "../src/atproto/auth.ts";
 import { DEFAULT_SETTINGS, type Settings } from "../src/data/store.ts";
+import type { SessionRow } from "../src/atproto/records.ts";
 import { GO60 } from "../src/data/go60.ts";
 import { keymapById } from "../src/data/keymaps.ts";
 import { resolve } from "../src/keyboard/resolve.ts";
@@ -26,11 +27,16 @@ const carryRows = vi.hoisted(() => new Map<string, Settings>());
 // the real carryPairing's outbox/layoutRkeys effects against this object, so the phantom-purge and outbox
 // tests see exactly what the transaction writes. Rows are IndexedDB-only and left to the carryRows stash.
 const carryStore = vi.hoisted(() => ({ state: undefined as SyncState | undefined }));
+// History cache capture: the mocked saveHistory records what it was asked to cache, one array per call,
+// so a publish test can see what the trailing sync brought back down and what it kept out.
+const savedHistory = vi.hoisted(() => [] as SessionRow[][]);
 vi.mock("../src/data/store.ts", async (importOriginal) => {
 	const real = await importOriginal<typeof import("../src/data/store.ts")>();
 	return {
 		...real,
-		saveHistory: async () => undefined,
+		saveHistory: async (rows: SessionRow[]) => {
+			savedHistory.push([...rows]);
+		},
 		saveBoard: async () => undefined,
 		saveMap: async () => undefined,
 		applyRemoteProgress: async (key: string, remote: StatMap) => {
@@ -100,9 +106,10 @@ const memStore = (initial: SyncState = emptyState()): SyncStore & { state: SyncS
 function fakeHost(start: { geometry: string; keymap: string; targetCpm: number; keyboardOrder: boolean; realWords: boolean }) {
 	const log: string[] = [];
 	const statsWrites: StatMap[] = [];
+	const sessionsWrites: SessionRow[][] = [];
 	const rows: Record<string, { geometry: string; keymap: string; targetCpm: number; keyboardOrder: boolean; realWords: boolean }> = { "go60+qwerty": { ...start }, "corne+workman": { geometry: "corne", keymap: "workman", targetCpm: 300, keyboardOrder: false, realWords: true } };
 	let account: Account;
-	const state = { geometryId: start.geometry, keymapId: start.keymap, targetCpm: start.targetCpm, keyboardOrder: start.keyboardOrder, realWords: start.realWords, stats: {} as StatMap, sessions: [] };
+	const state = { geometryId: start.geometry, keymapId: start.keymap, targetCpm: start.targetCpm, keyboardOrder: start.keyboardOrder, realWords: start.realWords, stats: {} as StatMap, sessions: [] as SessionRow[] };
 	// The mocked fold reads the page's own stats — exactly what the real IndexedDB-backed merge would see.
 	foldState.getStats = () => state.stats;
 	const persist = () => {
@@ -115,7 +122,10 @@ function fakeHost(start: { geometry: string; keymap: string; targetCpm: number; 
 			state.stats = stats;
 			statsWrites.push(stats);
 		},
-		writeSessions: () => undefined,
+		writeSessions: (sessions) => {
+			sessionsWrites.push([...sessions]);
+			state.sessions = sessions;
+		},
 		writeLayouts: () => undefined,
 		writeGoal: (cpm) => {
 			state.targetCpm = cpm;
@@ -147,7 +157,7 @@ function fakeHost(start: { geometry: string; keymap: string; targetCpm: number; 
 		endSession: async () => undefined,
 		invalidate: () => undefined,
 	};
-	return { host: h, log, rows, statsWrites, attach: (a: Account) => (account = a), state };
+	return { host: h, log, rows, statsWrites, sessionsWrites, attach: (a: Account) => (account = a), state };
 }
 
 const at = () => Math.round(Date.now() / 1000);
@@ -318,6 +328,7 @@ describe("publish", () => {
 		carryCalls.length = 0;
 		carryRows.clear();
 		carryStore.state = undefined;
+		savedHistory.length = 0;
 	});
 
 	// The publish call site: the resolved keys of the layout on screen, exactly what app-main hands over.
@@ -521,5 +532,45 @@ describe("publish", () => {
 		const { g, keymap, keys } = publishResolved();
 		await account.publish(g, keymap, keys);
 		expect("go60+qwerty" in store.state.layoutRkeys).toBe(false);
+	});
+
+	it("the trailing sync drops the orphan pairing's stale session rows, keeps the shared pairing's records", async () => {
+		const { session, puts } = fakePds({
+			[SESSION]: [{ uri: `at://${DID}/${SESSION}/stale0000001`, value: { $type: SESSION, layout: "go60+qwerty", chars: 100, errors: 3, ms: 4200, stats: [] } }],
+		});
+		const store = memStore();
+		const page = fakeHost({ geometry: "go60", keymap: "qwerty", targetCpm: 240, keyboardOrder: true, realWords: false });
+		page.state.stats = { a: { ttMs16: 3000, bestMs16: 2500, samples: 8, errors: 1 } };
+		const account = new Account(page.host, new Sync(session, store));
+		page.attach(account);
+		// app-main's wiring: the open session closes, and its record goes out under the layout on screen.
+		page.host.endSession = async () => {
+			await account.pushSession({ chars: 120, errors: 3, ms: 9000, stats: page.state.stats });
+		};
+		carryStore.state = store.state;
+		// A plain boot-shaped sync first: the orphan's stale session row loads into the page and the history
+		// cache, exactly what a plain boot must keep doing.
+		await account.syncNow(false);
+		expect(page.sessionsWrites).toHaveLength(1);
+		expect(page.sessionsWrites[0]!.map((row) => row.layout)).toContain("go60+qwerty");
+		expect(savedHistory).toHaveLength(1);
+		expect(savedHistory[0]!.map((row) => row.layout)).toContain("go60+qwerty"); // the seed lands, so the removal below is the exclusion's doing
+		const { g, keymap, keys } = publishResolved();
+		await account.publish(g, keymap, keys);
+		const rkey = puts.find((p) => p.collection === LAYOUT)!.rkey;
+		const sharedKey = `shared:${rkey}+shared:${rkey}`;
+		// The trailing sync — the second write of h.writeSessions — keeps none of the orphan's rows.
+		expect(page.sessionsWrites).toHaveLength(2);
+		expect(page.sessionsWrites[1]!.map((row) => row.layout)).not.toContain("go60+qwerty");
+		expect(page.state.sessions.map((row) => row.layout)).not.toContain("go60+qwerty");
+		// And the history cache the trailing sync wrote down agrees.
+		expect(savedHistory).toHaveLength(2);
+		expect(savedHistory[1]!.map((row) => row.layout)).not.toContain("go60+qwerty");
+		// The shared pairing's records still land: the live session the close pushed, under the shared pairing,
+		// and the settings record the trailing sync pushes with the shared ids and carried values.
+		const sessionPut = puts.find((p) => p.collection === SESSION && p.record.layout === sharedKey);
+		expect(sessionPut).toBeDefined();
+		const settingsPuts = puts.filter((p) => p.collection === SETTINGS);
+		expect(settingsPuts.at(-1)!.record).toMatchObject({ geometry: `shared:${rkey}`, keymap: `shared:${rkey}`, targetCpm: 240, keyboardOrder: true, realWords: false });
 	});
 });

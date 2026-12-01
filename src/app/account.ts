@@ -125,7 +125,7 @@ export class Account {
 	}
 
 	/** Bring the account and this browser into line, in whichever direction each piece is newer. */
-	async syncNow(adapt = true): Promise<void> {
+	async syncNow(adapt = true, excludeLayouts: string[] = []): Promise<void> {
 		const sync = this.#sync;
 		if (!sync) return;
 		const h = this.host;
@@ -147,8 +147,11 @@ export class Account {
 			let adopted = read.layouts;
 			for (const row of layouts) adopted = await adoptShared(row, adopted);
 			if (adopted.boards.length !== read.layouts.boards.length || adopted.maps.length !== read.layouts.maps.length) h.writeLayouts(adopted);
-			await saveHistory(sessions);
-			h.writeSessions(sessions);
+			// A publish passes the orphan pairing as excluded: the pull carries its stale session rows from the
+			// record this device just replaced, and those must not come back down into the history cache.
+			const visible = sessions.filter((s) => !excludeLayouts.includes(s.layout));
+			await saveHistory(visible);
+			h.writeSessions(visible);
 			// Adopt first, not after the fold: the record may name the layout whose stats this device
 			// should read, so the fold has to run under the adopted key. On a plain boot (adapt=false) the
 			// layout is left alone, which is what keeps a reload from yanking the board mid-typing. And only
@@ -254,7 +257,7 @@ export class Account {
 			// The open session closes under the shared pairing, so its record lands on that key — but only
 			// with numbers to carry; an empty session record is pointless to push.
 			if (Object.keys(this.host.read().stats).length) await this.host.endSession();
-			await this.syncNow(false);
+			await this.syncNow(false, [localKey]);
 			this.note = "layout published";
 		} catch (err) {
 			this.note = `layout not published: ${(err as Error).message}`;
