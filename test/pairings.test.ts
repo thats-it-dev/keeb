@@ -27,9 +27,6 @@ const reportRow = (key: string, over: Partial<PairingsReportRow> = {}): Pairings
 	localSamples: 0,
 	localErrors: 0,
 	localRows: 0,
-	localSessions: 0,
-	localChars: 0,
-	localMs: 0,
 	pdsProgressSamples: 0,
 	pdsProgressErrors: 0,
 	pdsSessions: 0,
@@ -49,17 +46,29 @@ const baseReportInput = {
 };
 
 describe("buildPairingsReport", () => {
-	it("marks the highest-usage pairing — local samples plus PDS progress samples — and sorts usage descending", () => {
+	it("marks the highest-usage pairing — a local row's samples, not the sum with the PDS samples — and sorts usage descending", () => {
 		const rows = buildPairingsReport({
 			...baseReportInput,
 			stats: [
-				{ key: "a+qwerty", stats: statMap(["k1", 10]) },
-				{ key: "b+qwerty", stats: statMap(["k1", 8]) },
+				{ key: "a+qwerty", stats: statMap(["k1", 10]) }, // usage 10: local wins over the PDS samples
+				{ key: "b+qwerty", stats: statMap(["k1", 8]) }, // usage 8: local wins over the PDS samples
 				{ key: "c+qwerty", stats: statMap(["k1", 2]) },
 			],
 			progress: { "a+qwerty": statMap(["k1", 5]), "b+qwerty": statMap(["k1", 8]) },
 		});
-		expect(rows.map((r) => r.key)).toEqual(["b+qwerty", "a+qwerty", "c+qwerty"]); // 16, 15, 2
+		expect(rows.map((r) => r.key)).toEqual(["a+qwerty", "b+qwerty", "c+qwerty"]); // 10, 8, 2
+		expect(rows.filter((r) => r.isMostUsed).map((r) => r.key)).toEqual(["a+qwerty"]);
+	});
+
+	it("uses the PDS progress samples for a pairing whose local stats row is gone", () => {
+		const rows = buildPairingsReport({
+			...baseReportInput,
+			settings: [{ key: "b+qwerty", settings: DEFAULT_SETTINGS }],
+			progress: { "b+qwerty": statMap(["k1", 6], ["k2", 2]) },
+		});
+		const b = rows.find((r) => r.key === "b+qwerty")!;
+		expect(b.pdsProgressSamples).toBe(8); // the PDS record is the only evidence
+		expect(b.localSamples).toBe(0);
 		expect(rows.filter((r) => r.isMostUsed).map((r) => r.key)).toEqual(["b+qwerty"]);
 	});
 
@@ -81,6 +90,7 @@ describe("buildPairingsReport", () => {
 			settings: [{ key: "a+qwerty", settings: DEFAULT_SETTINGS }],
 			stats: [{ key: "b+qwerty", stats: statMap() }],
 		});
+		expect(rows.map((r) => r.key).sort()).toEqual(["a+qwerty", "b+qwerty"]); // kept, unmarked
 		expect(rows.every((r) => !r.isMostUsed)).toBe(true);
 	});
 
@@ -96,13 +106,16 @@ describe("buildPairingsReport", () => {
 		expect(rows.map((r) => r.key)).toEqual(["a+qwerty", "m+qwerty", "z+qwerty"]);
 	});
 
-	it("lists a pairing that is known only from a session or a registry map", () => {
+	it("skips a pairing whose local rows are all gone and whose only evidence is a stale PDS record", () => {
 		const rows = buildPairingsReport({
 			...baseReportInput,
-			sessions: [session("b+qwerty", "s1", 5, 1)],
-			progressRkeys: { "c+qwerty": "pk" },
+			progress: { "b+qwerty": statMap(["k1", 5]) },
+			sessions: [session("c+qwerty", "s1", 5, 1)],
+			progressRkeys: { "d+qwerty": "pk" },
+			layoutRkeys: { "e+qwerty": "lk" },
+			stats: [{ key: "f+qwerty", stats: statMap(["k1", 1]) }],
 		});
-		expect(rows.map((r) => r.key).sort()).toEqual(["b+qwerty", "c+qwerty"]);
+		expect(rows.map((r) => r.key)).toEqual(["f+qwerty"]);
 	});
 
 	it("passes the registry rkeys through to the row", () => {
@@ -117,7 +130,7 @@ describe("buildPairingsReport", () => {
 		expect(row.progressRkey).toBe("pk");
 	});
 
-	it("counts local rows and chars/ms, and the PDS progress and session totals", () => {
+	it("counts the local row and the PDS progress totals, and sessions/chars come from the fresh pull alone", () => {
 		const rows = buildPairingsReport({
 			...baseReportInput,
 			stats: [{ key: "a+qwerty", stats: statMap(["k1", 10], ["k2", 5], ["k3", 2, 3]) }], // 17 samples, 3 errors, 3 rows
@@ -129,19 +142,26 @@ describe("buildPairingsReport", () => {
 		expect(a.localSamples).toBe(17);
 		expect(a.localErrors).toBe(3);
 		expect(a.localRows).toBe(3);
-		expect(a.localSessions).toBe(2);
-		expect(a.localChars).toBe(300);
-		expect(a.localMs).toBe(30);
 		expect(a.pdsProgressSamples).toBe(7);
+		// Sessions and chars read from the fresh pull, never the local history cache.
 		expect(a.pdsSessions).toBe(2);
 		expect(a.pdsChars).toBe(100);
 		const b = rows.find((r) => r.key === "b+qwerty")!;
 		expect(b.localSamples).toBe(0);
-		expect(b.localSessions).toBe(1);
-		expect(b.localChars).toBe(50);
-		expect(b.localMs).toBe(5);
 		expect(b.pdsSessions).toBe(1);
 		expect(b.pdsChars).toBe(35);
+	});
+
+	it("shows one session source, not the sum of the cache and the pull", () => {
+		const rows = buildPairingsReport({
+			...baseReportInput,
+			stats: [{ key: "a+qwerty", stats: statMap(["k1", 10]) }],
+			history: [session("a+qwerty", "h1", 999, 10)], // cache holds a stale row the pull no longer has
+			sessions: [session("a+qwerty", "s1", 40, 3)],
+		});
+		const a = rows.find((r) => r.key === "a+qwerty")!;
+		expect(a.pdsSessions).toBe(1);
+		expect(a.pdsChars).toBe(40);
 	});
 });
 

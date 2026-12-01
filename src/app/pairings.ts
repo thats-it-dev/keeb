@@ -31,11 +31,10 @@ export type PairingsReportRow = {
 	localErrors: number;
 	/** Number of per-key rows in the local stats map for this pairing. */
 	localRows: number;
-	localSessions: number;
-	localChars: number;
-	localMs: number;
 	pdsProgressSamples: number;
 	pdsProgressErrors: number;
+	/** Sessions and chars from the fresh pull only. The local history cache is a copy of the same
+	 *  records, so the two are never summed. */
 	pdsSessions: number;
 	pdsChars: number;
 	layoutRkey?: string;
@@ -61,14 +60,12 @@ const countByKey = (rows: { key: string; stats: StatMap }[]) => {
 const totals = (sessions: SessionRow[], key: string) => {
 	let n = 0;
 	let chars = 0;
-	let ms = 0;
 	for (const s of sessions) {
 		if (s.layout !== key) continue;
 		n += 1;
 		chars += num(s.chars);
-		ms += num(s.ms);
 	}
-	return { sessions: n, chars, ms };
+	return { sessions: n, chars };
 };
 
 const sums = (stats: StatMap | undefined) => {
@@ -97,37 +94,42 @@ export function labelFor(key: string): string {
 
 /**
  * The most-used rule — the only correctness signal the dialog uses. Usage is the local stats samples
- * plus the PDS progress samples for the pairing (the two sides that accumulate over time). Session
- * counts are shown as context and deliberately not counted, so a session's strokes are not double-
- * counted against the cumulative progress record. The highest-usage pairing is marked; the tie breaks
- * to the pairing that appears first in the report order (usage descending, key ascending); if every
- * pairing is empty, no pairing is marked.
+ * when a local stats row exists — the PDS progress record holds exactly the bytes this device pushed,
+ * so summing the two counts this device's own strokes twice — otherwise the PDS progress record's
+ * samples. A pairing whose local rows are all gone (orphaned by a publish carry or a deletion) is
+ * skipped: its only evidence is a stale PDS record, which cannot out-compete the pairing it was folded
+ * into. Session counts are shown as context (from the fresh pull only) and never counted. The highest-
+ * usage pairing is marked; the tie breaks to the row that appears first in report order (usage
+ * descending, key ascending); if every pairing is empty, no pairing is marked.
  */
 export function buildPairingsReport(input: PairingsInput): PairingsReportRow[] {
+	const localStatsKeys = new Set(input.stats.map((r) => r.key));
+	const settingsKeys = new Set(input.settings.map((r) => r.key));
+	const historyKeys = new Set(input.history.map((s) => s.layout));
 	const keys = new Set<string>([
-		...input.stats.map((r) => r.key),
-		...input.settings.map((r) => r.key),
-		...input.history.map((s) => s.layout),
+		...localStatsKeys,
+		...settingsKeys,
+		...historyKeys,
 		...Object.keys(input.progress),
 		...input.sessions.map((s) => s.layout),
 		...Object.keys(input.layoutRkeys),
 		...Object.keys(input.progressRkeys),
 	]);
 	const local = countByKey(input.stats);
-	const rows: PairingsReportRow[] = [...keys].map((key) => {
+	const rows: PairingsReportRow[] = [];
+	for (const key of keys) {
+		// A pairing with no local stats, settings or history rows can only have stale PDS evidence left;
+		// it renders nothing a learner can act on.
+		if (!localStatsKeys.has(key) && !settingsKeys.has(key) && !historyKeys.has(key)) continue;
 		const localTotals = local[key] ?? { samples: 0, errors: 0, rows: 0 };
-		const localHist = totals(input.history, key);
 		const pds = sums(input.progress[key]);
 		const pdsSessions = totals(input.sessions, key);
-		return {
+		rows.push({
 			key,
 			label: labelFor(key),
 			localSamples: localTotals.samples,
 			localErrors: localTotals.errors,
 			localRows: localTotals.rows,
-			localSessions: localHist.sessions,
-			localChars: localHist.chars,
-			localMs: localHist.ms,
 			pdsProgressSamples: pds.samples,
 			pdsProgressErrors: pds.errors,
 			pdsSessions: pdsSessions.sessions,
@@ -135,9 +137,9 @@ export function buildPairingsReport(input: PairingsInput): PairingsReportRow[] {
 			layoutRkey: input.layoutRkeys[key],
 			progressRkey: input.progressRkeys[key],
 			isMostUsed: false,
-		};
-	});
-	const usage = (r: PairingsReportRow): number => r.localSamples + r.pdsProgressSamples;
+		});
+	}
+	const usage = (r: PairingsReportRow): number => (localStatsKeys.has(r.key) ? r.localSamples : r.pdsProgressSamples);
 	rows.sort((a, b) => usage(b) - usage(a) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 	const maxUsage = rows.length ? usage(rows[0]) : 0;
 	if (maxUsage > 0) rows[0].isMostUsed = true;

@@ -1,7 +1,7 @@
 import { mergeAll, progressGrowth, type StatMap } from "../stats/stats.ts";
 import { foldDaily, type DailyRow } from "../stats/daily.ts";
 import { emptyState as emptySyncState, type SyncState } from "../atproto/sync.ts";
-import type { SessionRow } from "../atproto/records.ts";
+import { clockSeconds, type SessionRow } from "../atproto/records.ts";
 import type { Geometry, Keymap } from "../keyboard/types.ts";
 
 // Offline-first storage. Everything the learner does lands here immediately; atproto sync (M4)
@@ -210,15 +210,15 @@ export async function mergeAndDelete(targetKey: string, orphanKey: string, merge
 
 /**
  * The one write path for a publish's carry: the local pairing's stats and settings move into the shared
- * identity, and the sync row is re-pointed behind them — outbox rows for the local pairing are rewritten
- * to the shared one, and the stale local-pairing layout-rkey entry is dropped. Unlike mergeAndDelete this
- * transaction also touches the sync row, because a publish owes the repo a consistent bookkeeping state.
+ * identity, and the sync row is re-pointed behind them — outbox rows rewritten to the shared identity,
+ * the orphan's layout-rkey/progress-rkey/progressSeen entries dropped, and the orphan's cached history
+ * rows deleted. Like the delete contract, the PDS records are never deleted automatically.
  */
 export async function carryPairing(targetKey: string, orphanKey: string, mergedStats: StatMap, carriedSettings: Settings | undefined): Promise<void> {
 	if (orphanKey === targetKey) return; // republish: the target identity IS the live key — nothing to move
 	const db = await open();
 	return new Promise((res, rej) => {
-		const tx = db.transaction([STATS, SETTINGS, SYNC], "readwrite");
+		const tx = db.transaction([STATS, SETTINGS, SYNC, HISTORY], "readwrite");
 		if (Object.keys(mergedStats).length) tx.objectStore(STATS).put({ layout: targetKey, value: mergedStats });
 		tx.objectStore(STATS).delete(orphanKey);
 		tx.objectStore(SETTINGS).delete(orphanKey);
@@ -228,10 +228,27 @@ export async function carryPairing(targetKey: string, orphanKey: string, mergedS
 			const state = { ...emptySyncState(), ...((syncReq.result as SyncState | undefined) ?? {}) };
 			if (state.outbox.some((x) => x.layout === orphanKey))
 				state.outbox = state.outbox.map((x) => (x.layout === orphanKey ? { ...x, layout: targetKey } : x));
-			if (orphanKey in state.layoutRkeys) delete state.layoutRkeys[orphanKey];
+			// The local pairing is gone; everything the sync row held about it goes with it, exactly as the
+			// delete contract purges. The PDS records themselves are never deleted automatically — the carry
+			// only re-points the local bookkeeping.
+			delete state.layoutRkeys[orphanKey];
+			delete state.progressRkeys[orphanKey];
+			if (state.progressSeen) delete state.progressSeen[orphanKey];
+			// The carry's local row is this device's freshest: the publish is the explicit local action, so
+			// the trailing sync must push the carried settings rather than adopt a record that is merely
+			// newer than this device's last sync.
+			state.settingsLocalAt = clockSeconds(Date.now());
 			tx.objectStore(SYNC).put({ key: SYNC_KEY, ...state });
 		};
 		syncReq.onerror = () => rej(syncReq.error);
+		// The local pairing's session records moved into the shared identity: the cache must not keep a
+		// duplicate of them for a row that no longer exists.
+		const historyReq = tx.objectStore(HISTORY).getAll();
+		historyReq.onsuccess = () => {
+			for (const row of (historyReq.result as SessionRow[]) ?? [])
+				if (row.layout === orphanKey) tx.objectStore(HISTORY).delete(row.rkey);
+		};
+		historyReq.onerror = () => rej(historyReq.error);
 		tx.oncomplete = () => res();
 		tx.onerror = () => rej(tx.error);
 	});

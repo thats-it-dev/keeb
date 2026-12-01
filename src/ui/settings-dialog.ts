@@ -152,7 +152,7 @@ function pairingsRows(p: SettingsProps) {
 				${row.isMostUsed ? html`<span class="badge">most used</span>` : nothing}
 				${canDelete ? html`<button class="btn ghost" aria-label=${`Delete ${row.label}`} @click=${() => p.onRequestDelete(row.key)}>Delete</button>` : nothing}
 			</div>
-			<span class="label">local ${row.localSamples} samples · PDS ${row.pdsProgressSamples} samples · ${row.localSessions + row.pdsSessions} sessions · ${row.localChars + row.pdsChars} chars</span>
+			<span class="label">local ${row.localSamples} samples · PDS ${row.pdsProgressSamples} samples · ${row.pdsSessions} sessions · ${row.pdsChars} chars</span>
 		</div>`;
 	});
 }

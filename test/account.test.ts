@@ -38,15 +38,19 @@ vi.mock("../src/data/store.ts", async (importOriginal) => {
 			return mergeAll(foldState.getStats?.() ?? {}, remote);
 		},
 		// The one mock the publish block pins: the real carryPairing's effects over the memStore state —
-		// outbox rows rewritten from the orphan to the target, the stale orphan layout-rkey dropped. The
-		// carried settings are stashed so the fake host's select lands them, as app-main's load would.
+		// outbox rows rewritten from the orphan to the target, the orphan's bookkeeping dropped and the
+		// settings memory stamped, as the real transaction does. The carried settings are stashed so the
+		// fake host's select lands them, as app-main's load would.
 		carryPairing: async (targetKey: string, orphanKey: string, mergedStats: StatMap, carriedSettings: Settings | undefined) => {
 			carryCalls.push({ targetKey, orphanKey, mergedStats, carriedSettings });
 			if (carriedSettings) carryRows.set(targetKey, carriedSettings);
 			const state = carryStore.state;
 			if (!state || orphanKey === targetKey) return;
 			if (state.outbox.some((x) => x.layout === orphanKey)) state.outbox = state.outbox.map((x) => (x.layout === orphanKey ? { ...x, layout: targetKey } : x));
-			if (orphanKey in state.layoutRkeys) delete state.layoutRkeys[orphanKey];
+			delete state.layoutRkeys[orphanKey];
+			delete state.progressRkeys[orphanKey];
+			if (state.progressSeen) delete state.progressSeen[orphanKey];
+			state.settingsLocalAt = Math.round(Date.now() / 1000);
 		},
 	};
 });
@@ -461,6 +465,49 @@ describe("publish", () => {
 		const sessionPut = puts.find((p) => p.collection === SESSION);
 		expect(sessionPut).toBeDefined();
 		expect(sessionPut!.record.layout).toBe(sharedKey);
+	});
+
+	it("the carry purges the orphan's progressRkeys, progressSeen and layoutRkeys from the saved sync state", async () => {
+		const { session, puts } = fakePds({});
+		const store = memStore();
+		store.state.layoutRkeys = { "go60+qwerty": "phantom1", "go60+colemak": "keep1" };
+		store.state.progressRkeys = { "go60+qwerty": "pr1", "go60+colemak": "pr2" };
+		store.state.progressSeen = { "go60+qwerty": { a: { ttMs16: 1, bestMs16: 1, samples: 1, errors: 0 } }, "go60+colemak": { a: { ttMs16: 2, bestMs16: 2, samples: 2, errors: 0 } } };
+		const page = fakeHost({ geometry: "go60", keymap: "qwerty", targetCpm: 240, keyboardOrder: true, realWords: false });
+		page.state.stats = { a: { ttMs16: 3000, bestMs16: 2500, samples: 8, errors: 1 } };
+		const account = new Account(page.host, new Sync(session, store));
+		page.attach(account);
+		carryStore.state = store.state;
+		const { g, keymap, keys } = publishResolved();
+		await account.publish(g, keymap, keys);
+		expect("go60+qwerty" in store.state.layoutRkeys).toBe(false);
+		expect("go60+qwerty" in store.state.progressRkeys).toBe(false);
+		expect("go60+qwerty" in store.state.progressSeen!).toBe(false);
+		// The rest of the row survives untouched.
+		expect(store.state.layoutRkeys["go60+colemak"]).toBe("keep1");
+		expect(store.state.progressRkeys["go60+colemak"]).toBe("pr2");
+		expect(store.state.progressSeen!["go60+colemak"]).toBeDefined();
+		expect(puts.find((p) => p.collection === LAYOUT)).toBeDefined();
+	});
+
+	it("a PDS settings record newer than this device's last sync: the carried settings still reach the PDS", async () => {
+		const stamp = at(); // a record written around this publish — newer than anything the device ever saw
+		const { session, puts } = fakePds({
+			[SETTINGS]: [{ uri: `${DID}/${SETTINGS}/self`, value: { $type: SETTINGS, geometry: "corne", keymap: "workman", targetCpm: 150, keyboardOrder: false, realWords: false, updatedAt: stamp } }],
+		});
+		const store = memStore();
+		const page = fakeHost({ geometry: "go60", keymap: "qwerty", targetCpm: 240, keyboardOrder: true, realWords: false });
+		page.state.stats = { a: { ttMs16: 3000, bestMs16: 2500, samples: 8, errors: 1 } };
+		const account = new Account(page.host, new Sync(session, store));
+		page.attach(account);
+		carryStore.state = store.state;
+		const { g, keymap, keys } = publishResolved();
+		await account.publish(g, keymap, keys);
+		const rkey = puts.find((p) => p.collection === LAYOUT)!.rkey;
+		const sharedId = `shared:${rkey}`;
+		const settingsPuts = puts.filter((p) => p.collection === SETTINGS);
+		expect(settingsPuts).toHaveLength(1);
+		expect(settingsPuts[0]!.record).toMatchObject({ geometry: sharedId, keymap: sharedId, targetCpm: 240, keyboardOrder: true, realWords: false });
 	});
 
 	it("the local pairing's phantom layout-rkey is purged, nothing stale sticks", async () => {
