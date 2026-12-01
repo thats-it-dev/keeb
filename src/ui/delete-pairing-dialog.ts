@@ -17,8 +17,8 @@ export type DeletePairingDialogProps = {
 export function deletePairingDialog(p: DeletePairingDialogProps) {
 	const s = p.summary;
 	const present = (b: boolean) => (b ? "present — deleted" : "none");
-	const keptOrDeleted = (fileHeld: boolean) =>
-		s ? (s.isShared ? (fileHeld ? "present — deleted" : "not held locally") : "kept — imported layouts are never deleted") : "";
+	// A pairing does not own its halves: an imported file, or a shared one another pairing still uses, stays.
+	const file = (deleted: boolean) => (deleted ? "present — deleted" : "kept");
 	return html`
 		<tk-sheet heading="Delete pairing" .open=${s !== undefined} @tk-close=${p.onCancel}>
 			${s ? html`<div class="panel">
@@ -30,14 +30,14 @@ export function deletePairingDialog(p: DeletePairingDialogProps) {
 						<li>stats row: <b>${present(s.localStatsRow)}</b></li>
 						<li>settings row: <b>${present(s.localSettingsRow)}</b></li>
 						<li>history rows: <b>${s.localHistoryRows}</b> — deleted</li>
-						<li>board file: <b>${keptOrDeleted(s.localBoardFile)}</b></li>
-						<li>map file: <b>${keptOrDeleted(s.localMapFile)}</b></li>
+						<li>board file: <b>${file(s.localBoardFile)}</b></li>
+						<li>map file: <b>${file(s.localMapFile)}</b></li>
 					</ul>
 				</div>
 				<div class="full sheet-sec">
 					<span class="label">PDS</span>
 					<ul class="sheet-lines">
-						<li>layout record: ${s.isShared ? (s.pdsLayoutRkey ? html`<b>${s.pdsLayoutRkey}</b>` : "none on the PDS") : "never — not a shared layout"}</li>
+						<li>layout record: ${s.pdsLayoutRkeys.length ? html`<b>${s.pdsLayoutRkeys.join(", ")}</b>` : "kept — none this pairing alone uses"}</li>
 						<li>progress record: ${s.pdsProgressRkey ? html`<b>${s.pdsProgressRkey}</b>` : "none on the PDS"}</li>
 						<li>session records: <b>${s.pdsSessionRkeys.length}</b>${s.pdsSessionRkeys.length ? html` — ${s.pdsSessionRkeys.join(", ")}` : ""}</li>
 					</ul>

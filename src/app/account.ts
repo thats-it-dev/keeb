@@ -3,10 +3,10 @@ import { Sync, type SharedLayoutRow, type SyncState } from "../atproto/sync.ts";
 import { keyChars, layoutRecord, SHARED_PREFIX, type SessionRow } from "../atproto/records.ts";
 import { allGeometries } from "../data/geometries.ts";
 import { allKeymaps } from "../data/keymaps.ts";
-import { applyRemoteProgress, carryPairing, layoutKey, loadSyncState, saveHistory, saveSyncState, type Settings } from "../data/store.ts";
+import { applyRemoteProgress, carryPairing, layoutKey, loadStats, loadSyncState, saveHistory, saveSyncState, type Settings } from "../data/store.ts";
 import { adoptShared, sharedLayout, type Layouts } from "./boards.ts";
 import type { Geometry, Keymap } from "../keyboard/types.ts";
-import type { StatMap } from "../stats/stats.ts";
+import { mergeAll, type StatMap } from "../stats/stats.ts";
 
 /** The page as the account layer sees it: read what is on screen, write back what the repo said. */
 export type AccountHost = {
@@ -248,8 +248,10 @@ export class Account {
 			const sharedKey = id + "+" + id;
 			const localKey = layoutKey(now.geometryId, now.keymapId);
 			// Republish: the target identity is already the live key — skip the move entirely.
+			// A second publish of the same local pairing lands on the record, and the row, of the first: the
+			// numbers already typed under the shared pairing are merged with, never replaced by, the local ones.
 			if (sharedKey !== localKey) {
-				await carryPairing(sharedKey, localKey, now.stats, { geometry: id, keymap: id, targetCpm: now.targetCpm, keyboardOrder: now.keyboardOrder, realWords: now.realWords });
+				await carryPairing(sharedKey, localKey, mergeAll(await loadStats(sharedKey), now.stats), { geometry: id, keymap: id, targetCpm: now.targetCpm, keyboardOrder: now.keyboardOrder, realWords: now.realWords });
 			}
 			// Await the load: the page shows the adopted layout, and the writes below — the session and the
 			// trailing sync — must land on its row.
@@ -259,6 +261,9 @@ export class Account {
 			if (Object.keys(this.host.read().stats).length) await this.host.endSession();
 			await this.syncNow(false, sharedKey === localKey ? [] : [localKey]);
 			this.note = "layout published";
+			// Progress only travels with a session; carried numbers with no session open would wait for the next one.
+			const carried = this.host.read().stats;
+			if (sharedKey !== localKey && Object.keys(carried).length) await sync.pushProgress(sharedKey, carried, Date.now()).catch((err: Error) => (this.note = `layout published · progress not sent: ${err.message}`));
 		} catch (err) {
 			this.note = `layout not published: ${(err as Error).message}`;
 		}

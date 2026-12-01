@@ -78,18 +78,48 @@ const sums = (stats: StatMap | undefined) => {
 	return { samples, errors };
 };
 
-/** A pairing's display name: the rkey for shared layouts, otherwise the board's layout file name and
- *  the keymap (the `import:` prefix is the file-import marker, not the name). */
-export function labelFor(key: string): string {
-	if (key.startsWith(SHARED_PREFIX)) {
-		const rkey = key.split("+")[0].slice(SHARED_PREFIX.length);
-		return `shared layout ${rkey}`;
-	}
+/** A pairing key is `<geometry id>+<keymap id>`; either half can be shipped, imported or shared on its own. */
+const halves = (key: string): [string, string] => {
 	const at = key.lastIndexOf("+");
-	const geometry = at < 0 ? key : key.slice(0, at);
-	const keymap = at < 0 ? "" : key.slice(at + 1);
-	const clean = geometry.replace(/^import:/, "");
-	return keymap ? `${clean} + ${keymap.replace(/^import:/, "")}` : clean;
+	return at < 0 ? [key, ""] : [key.slice(0, at), key.slice(at + 1)];
+};
+const isSharedId = (id: string): boolean => id.startsWith(SHARED_PREFIX);
+
+/**
+ * What deleting one pairing may take with it besides its own rows. A pairing does not own its halves: a
+ * shared board or keymap goes only when no other known pairing still uses it, the shared layout's PDS
+ * record goes only when neither half of any other pairing names it, and an imported or shipped half is
+ * never touched. The confirm sheet and the deletion both read this one plan, so they cannot disagree.
+ */
+export function deletionPlan(input: {
+	key: string;
+	/** Every other pairing the device knows, the one on screen included. */
+	otherKeys: string[];
+	boards: { id: string }[];
+	maps: { id: string }[];
+	/** Layout record rkeys known to be on the PDS. */
+	layoutRecords: string[];
+}): { boardId?: string; mapId?: string; layoutRkeys: string[] } {
+	const [geometryId, keymapId] = halves(input.key);
+	const others = input.otherKeys.filter((k) => k !== input.key).map(halves);
+	const boardFree = isSharedId(geometryId) && !others.some(([g]) => g === geometryId);
+	const mapFree = isSharedId(keymapId) && !others.some(([, k]) => k === keymapId);
+	const recordFree = (id: string) => isSharedId(id) && !others.some((h) => h.includes(id));
+	const rkeys = [geometryId, keymapId].filter(recordFree).map((id) => id.slice(SHARED_PREFIX.length));
+	return {
+		boardId: boardFree && input.boards.some((b) => b.id === geometryId) ? geometryId : undefined,
+		mapId: mapFree && input.maps.some((m) => m.id === keymapId) ? keymapId : undefined,
+		layoutRkeys: [...new Set(rkeys)].filter((r) => input.layoutRecords.includes(r)),
+	};
+}
+
+/** A pairing's display name: one rkey when both halves are the same shared layout, otherwise each half
+ *  by name (the `import:` prefix is the file-import marker, not the name; a shared half shows its rkey). */
+export function labelFor(key: string): string {
+	const [geometry, keymap] = halves(key);
+	if (isSharedId(geometry) && geometry === keymap) return `shared layout ${geometry.slice(SHARED_PREFIX.length)}`;
+	const name = (id: string) => (isSharedId(id) ? `shared ${id.slice(SHARED_PREFIX.length)}` : id.replace(/^import:/, ""));
+	return keymap ? `${name(geometry)} + ${name(keymap)}` : name(geometry);
 }
 
 /**
@@ -149,7 +179,6 @@ export function buildPairingsReport(input: PairingsInput): PairingsReportRow[] {
 export type PairingDeleteSummary = {
 	key: string;
 	label: string;
-	isShared: boolean;
 	/** Why this pairing cannot be deleted (most-used/active), or undefined when it can. */
 	blocked?: string;
 	/** What will be deleted locally. */
@@ -159,12 +188,14 @@ export type PairingDeleteSummary = {
 	localBoardFile: boolean;
 	localMapFile: boolean;
 	/** What will be deleted from the PDS, with the exact rkeys. */
-	pdsLayoutRkey?: string;
+	pdsLayoutRkeys: string[];
 	pdsProgressRkey?: string;
 	pdsSessionRkeys: string[];
 	isMostUsed: boolean;
 	isActive: boolean;
 };
+
+const knownLayoutRecords = (pulled: string[] | undefined, row: PairingsReportRow | undefined): string[] => [...(pulled ?? []), ...(row?.layoutRkey ? [row.layoutRkey] : [])];
 
 export function deleteConfirmationSummary(input: {
 	key: string;
@@ -176,6 +207,10 @@ export function deleteConfirmationSummary(input: {
 	/** Local layout files this browser holds, for the shared-pairing surface. */
 	boards: { id: string }[];
 	maps: { id: string }[];
+	/** Every other pairing the device knows; a half one of them still uses is kept. */
+	otherKeys?: string[];
+	/** Layout record rkeys on the PDS, from the fresh pull. */
+	layoutRecords?: string[];
 	/** What the page itself knows exists: explicit inputs, never derived from the report or the block. */
 	hasLocalStats: boolean;
 	hasLocalSettings: boolean;
@@ -183,10 +218,7 @@ export function deleteConfirmationSummary(input: {
 	mostUsedKey: string | undefined;
 }): PairingDeleteSummary {
 	const row = input.report;
-	const isShared = input.key.startsWith(SHARED_PREFIX);
-	const at = input.key.lastIndexOf("+");
-	const geometryId = at < 0 ? input.key : input.key.slice(0, at);
-	const keymapId = at < 0 ? "" : input.key.slice(at + 1);
+	const plan = deletionPlan({ key: input.key, otherKeys: [...(input.otherKeys ?? []), input.activeKey], boards: input.boards, maps: input.maps, layoutRecords: knownLayoutRecords(input.layoutRecords, row) });
 	const localHistoryRows = input.history.filter((s) => s.layout === input.key).length;
 	const pdsSessionRkeys = input.sessions.filter((s) => s.layout === input.key).map((s) => s.rkey);
 	const blocked =
@@ -194,14 +226,13 @@ export function deleteConfirmationSummary(input: {
 	return {
 		key: input.key,
 		label: labelFor(input.key),
-		isShared,
 		blocked,
 		localStatsRow: input.hasLocalStats,
 		localSettingsRow: input.hasLocalSettings,
 		localHistoryRows,
-		localBoardFile: isShared && input.boards.some((b) => b.id === geometryId),
-		localMapFile: isShared && input.maps.some((m) => m.id === keymapId),
-		pdsLayoutRkey: isShared ? row?.layoutRkey : undefined,
+		localBoardFile: plan.boardId !== undefined,
+		localMapFile: plan.mapId !== undefined,
+		pdsLayoutRkeys: plan.layoutRkeys,
 		pdsProgressRkey: row?.progressRkey,
 		pdsSessionRkeys,
 		isMostUsed: row?.isMostUsed ?? false,
@@ -234,8 +265,8 @@ export type DeletionResult = { ok: boolean; problems: string[] };
  * pairing in a legible half-deleted state rather than a forked one. The most-used and active pairings
  * are refused outright.
  *
- * A shared pairing's local board/map files are deleted too (they are the local register of the shared
- * layout). An imported layout's local files are NEVER deleted — other pairings may still reference them.
+ * What goes besides the pairing's own rows is `deletionPlan`'s call: a shared half no other pairing uses,
+ * and the shared layout's PDS record once nothing names it. Imported files are NEVER deleted.
  */
 export async function deletePairingRecords(input: {
 	key: string;
@@ -245,18 +276,14 @@ export async function deletePairingRecords(input: {
 	sessions: SessionRow[];
 	boards: { id: string }[];
 	maps: { id: string }[];
+	otherKeys?: string[];
+	layoutRecords?: string[];
 }, deps: DeletionDeps): Promise<DeletionResult> {
 	if (input.key === input.activeKey) throw new Error(`refusing to delete the layout on screen (${input.key})`);
 	if (input.key === input.mostUsedKey) throw new Error(`refusing to delete the most-used layout (${input.key})`);
 	const problems: string[] = [];
-	const at = input.key.lastIndexOf("+");
-	const geometryId = at < 0 ? input.key : input.key.slice(0, at);
-	const keymapId = at < 0 ? "" : input.key.slice(at + 1);
-	const isShared = input.key.startsWith(SHARED_PREFIX);
-	const localBoard = isShared && input.boards.some((b) => b.id === geometryId);
-	const localMap = isShared && input.maps.some((m) => m.id === keymapId);
+	const plan = deletionPlan({ key: input.key, otherKeys: [...(input.otherKeys ?? []), input.activeKey], boards: input.boards, maps: input.maps, layoutRecords: knownLayoutRecords(input.layoutRecords, input.report) });
 	const sessionRkeys = input.sessions.filter((s) => s.layout === input.key).map((s) => s.rkey);
-	const layoutRkey = isShared ? input.report?.layoutRkey : undefined;
 	const progressRkey = input.report?.progressRkey;
 	const purge = async (): Promise<void> => {
 		const state = await deps.loadSyncState();
@@ -281,15 +308,16 @@ export async function deletePairingRecords(input: {
 		const history = await deps.loadHistory();
 		await deps.saveHistory(history.filter((row) => row.layout !== input.key));
 	});
-	// (c) shared layout's PDS record — never an imported layout's
-	if (layoutRkey) await step("PDS layout record", () => deps.deleteRecord(LAYOUT, layoutRkey));
+	// (c) the shared layout's PDS record, once no other pairing names it — never an imported layout's
+	for (const rkey of plan.layoutRkeys) await step(`PDS layout record ${rkey}`, () => deps.deleteRecord(LAYOUT, rkey));
 	// (d) the pairing's progress record
 	if (progressRkey) await step("PDS progress record", () => deps.deleteRecord(PROGRESS, progressRkey));
 	// (e) the fresh-pull session records for the pairing
 	for (const rkey of sessionRkeys) await step(`PDS session ${rkey}`, () => deps.deleteRecord(SESSION, rkey));
-	// (f) local board/map files: shared pairings only
-	if (localBoard) await step("local board", async () => { deps.forgetGeometry(geometryId); await deps.deleteBoard(geometryId); });
-	if (localMap) await step("local keymap", async () => { deps.forgetKeymap(keymapId); await deps.deleteMap(keymapId); });
+	// (f) local board/map files: shared halves nothing else uses
+	const { boardId, mapId } = plan;
+	if (boardId) await step("local board", async () => { deps.forgetGeometry(boardId); await deps.deleteBoard(boardId); });
+	if (mapId) await step("local keymap", async () => { deps.forgetKeymap(mapId); await deps.deleteMap(mapId); });
 	// (g) bookkeeping purge
 	await step("bookkeeping purge", purge);
 	return { ok: problems.length === 0, problems };

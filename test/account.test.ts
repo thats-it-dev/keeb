@@ -22,6 +22,8 @@ const foldState = vi.hoisted(() => ({ getStats: undefined as (() => StatMap) | u
 // Publish: the carry's target row, stashed so the page can turn over to the carried settings the way
 // the real IndexedDB load does — the test pins the contract, not IndexedDB.
 const carryCalls = vi.hoisted(() => [] as { targetKey: string; orphanKey: string; mergedStats: StatMap; carriedSettings: Settings | undefined }[]);
+// Stats rows the shared pairing already holds before a publish, by key; empty unless a test seeds one.
+const storedStats = vi.hoisted(() => new Map<string, StatMap>());
 const carryRows = vi.hoisted(() => new Map<string, Settings>());
 // The carry's per-test memStore state, pinned in each publish test before the publish: the mock applies
 // the real carryPairing's outbox/layoutRkeys effects against this object, so the phantom-purge and outbox
@@ -53,11 +55,11 @@ vi.mock("../src/data/store.ts", async (importOriginal) => {
 			const state = carryStore.state;
 			if (!state || orphanKey === targetKey) return;
 			if (state.outbox.some((x) => x.layout === orphanKey)) state.outbox = state.outbox.map((x) => (x.layout === orphanKey ? { ...x, layout: targetKey } : x));
-			delete state.layoutRkeys[orphanKey];
 			delete state.progressRkeys[orphanKey];
 			if (state.progressSeen) delete state.progressSeen[orphanKey];
 			state.settingsLocalAt = Math.round(Date.now() / 1000);
 		},
+		loadStats: async (key: string) => storedStats.get(key) ?? {},
 	};
 });
 
@@ -488,7 +490,7 @@ describe("publish", () => {
 		expect(sessionPut!.record.layout).toBe(sharedKey);
 	});
 
-	it("the carry purges the orphan's progressRkeys, progressSeen and layoutRkeys from the saved sync state", async () => {
+	it("the carry purges the orphan's progressRkeys and progressSeen from the saved sync state, and keeps its layout rkey", async () => {
 		const { session, puts } = fakePds({});
 		const store = memStore();
 		store.state.layoutRkeys = { "go60+qwerty": "phantom1", "go60+colemak": "keep1" };
@@ -501,7 +503,7 @@ describe("publish", () => {
 		carryStore.state = store.state;
 		const { g, keymap, keys } = publishResolved();
 		await account.publish(g, keymap, keys);
-		expect("go60+qwerty" in store.state.layoutRkeys).toBe(false);
+		expect(store.state.layoutRkeys["go60+qwerty"]).toBe("phantom1");
 		expect("go60+qwerty" in store.state.progressRkeys).toBe(false);
 		expect("go60+qwerty" in store.state.progressSeen!).toBe(false);
 		// The rest of the row survives untouched.
@@ -531,7 +533,7 @@ describe("publish", () => {
 		expect(settingsPuts[0]!.record).toMatchObject({ geometry: sharedId, keymap: sharedId, targetCpm: 240, keyboardOrder: true, realWords: false });
 	});
 
-	it("the local pairing's phantom layout-rkey is purged, nothing stale sticks", async () => {
+	it("publishing the same local pairing twice rewrites one layout record and merges into the shared row", async () => {
 		const { session, puts } = fakePds({});
 		const store = memStore();
 		const page = fakeHost({ geometry: "go60", keymap: "qwerty", targetCpm: 240, keyboardOrder: true, realWords: false });
@@ -541,7 +543,38 @@ describe("publish", () => {
 		carryStore.state = store.state;
 		const { g, keymap, keys } = publishResolved();
 		await account.publish(g, keymap, keys);
-		expect("go60+qwerty" in store.state.layoutRkeys).toBe(false);
+		const first = puts.filter((p) => p.collection === LAYOUT);
+		const sharedKey = carryCalls.at(-1)!.targetKey;
+		// Back on the local pairing with fresh typing, while the shared row holds what the first publish carried.
+		storedStats.set(sharedKey, { a: { ttMs16: 3000, bestMs16: 2500, samples: 8, errors: 1 } });
+		page.state.geometryId = "go60";
+		page.state.keymapId = "qwerty";
+		page.state.stats = { a: { ttMs16: 2800, bestMs16: 2400, samples: 5, errors: 0 }, b: { ttMs16: 4000, bestMs16: 3900, samples: 2, errors: 0 } };
+		await account.publish(g, keymap, keys);
+		storedStats.clear();
+		const layouts = puts.filter((p) => p.collection === LAYOUT);
+		expect(layouts).toHaveLength(first.length + 1);
+		expect(new Set(layouts.map((p) => p.rkey)).size).toBe(1);
+		expect(carryCalls.at(-1)!.targetKey).toBe(sharedKey);
+		expect(carryCalls.at(-1)!.mergedStats.a.samples).toBe(13);
+		expect(carryCalls.at(-1)!.mergedStats.b.samples).toBe(2);
+	});
+
+	it("carried numbers reach the repo as a progress record even when no session was open", async () => {
+		const { session, puts } = fakePds({});
+		const store = memStore();
+		const page = fakeHost({ geometry: "go60", keymap: "qwerty", targetCpm: 240, keyboardOrder: true, realWords: false });
+		page.state.stats = { a: { ttMs16: 3000, bestMs16: 2500, samples: 8, errors: 1 } };
+		const account = new Account(page.host, new Sync(session, store));
+		page.attach(account);
+		carryStore.state = store.state;
+		const { g, keymap, keys } = publishResolved();
+		await account.publish(g, keymap, keys);
+		const sharedKey = carryCalls.at(-1)!.targetKey;
+		const progress = puts.filter((p) => p.collection === PROGRESS);
+		expect(progress.at(-1)?.record.layout).toBe(sharedKey);
+		expect(store.state.progressRkeys[sharedKey]).toBe(progress.at(-1)!.rkey);
+		expect(puts.filter((p) => p.collection === SESSION)).toHaveLength(0);
 	});
 
 	it("the trailing sync drops the orphan pairing's stale session rows, keeps the shared pairing's records", async () => {

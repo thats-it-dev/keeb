@@ -8,6 +8,7 @@ import {
 	buildPairingsReport,
 	deleteConfirmationSummary,
 	deletePairingRecords,
+	deletionPlan,
 	labelFor,
 	type DeletionDeps,
 	type PairingsReportRow,
@@ -175,6 +176,12 @@ describe("labelFor", () => {
 		expect(labelFor("import:corne+qwerty")).toBe("corne + qwerty");
 		expect(labelFor("go60+import:colemak")).toBe("go60 + colemak");
 	});
+
+	it("names both halves of a mixed pairing, so two pairings on one shared board read differently", () => {
+		expect(labelFor("shared:abc123+import:go60-36")).toBe("shared abc123 + go60-36");
+		expect(labelFor("go60+shared:abc123")).toBe("go60 + shared abc123");
+		expect(labelFor("shared:abc123+import:go60-36")).not.toBe(labelFor(sharedKey("abc123")));
+	});
 });
 
 describe("deleteConfirmationSummary", () => {
@@ -224,12 +231,6 @@ describe("deleteConfirmationSummary", () => {
 		expect(mostUsed.isActive).toBe(false);
 	});
 
-	it("reports isShared only for shared pairings", () => {
-		expect(deleteConfirmationSummary(base).isShared).toBe(true);
-		expect(deleteConfirmationSummary({ ...base, key: "import:corne+qwerty" }).isShared).toBe(false);
-		expect(deleteConfirmationSummary({ ...base, key: "go60+qwerty" }).isShared).toBe(false);
-	});
-
 	it("reports the shared pairing's board/map files, never an imported pairing's", () => {
 		const shared = deleteConfirmationSummary({
 			...base,
@@ -253,15 +254,15 @@ describe("deleteConfirmationSummary", () => {
 
 	it("reports the PDS layout rkey for shared pairings only", () => {
 		const shared = deleteConfirmationSummary({ ...base, report: reportRow(sharedKey("abc123"), { layoutRkey: "abc123" }) });
-		expect(shared.pdsLayoutRkey).toBe("abc123");
+		expect(shared.pdsLayoutRkeys).toEqual(["abc123"]);
 		const sharedNoRow = deleteConfirmationSummary({ ...base, report: undefined });
-		expect(sharedNoRow.pdsLayoutRkey).toBeUndefined();
+		expect(sharedNoRow.pdsLayoutRkeys).toEqual([]);
 		const imported = deleteConfirmationSummary({
 			...base,
 			key: "import:corne+qwerty",
 			report: reportRow("import:corne+qwerty", { layoutRkey: "abc123" }),
 		});
-		expect(imported.pdsLayoutRkey).toBeUndefined();
+		expect(imported.pdsLayoutRkeys).toEqual([]);
 	});
 
 	it("reports the progress rkey, the fresh-pull session rkeys and the local history count", () => {
@@ -466,8 +467,58 @@ describe("deletePairingRecords", () => {
 		});
 		const result = await deletePairingRecords(buildInput(), deps);
 		expect(result.ok).toBe(false);
-		expect(result.problems).toEqual(["PDS layout record: PDS refused"]);
+		expect(result.problems).toEqual(["PDS layout record abc123: PDS refused"]);
 		expect(deps.deleteRecord).toHaveBeenCalledWith(PROGRESS, "prk1"); // the rest still ran
 		expect(deps.saveSyncState).toHaveBeenCalled();
+	});
+});
+
+// The record set that prompted the feature, key for key: one imported keymap on a shipped board with all
+// the typing, and two stale pairings that both sit on the old shared board — one of them paired with
+// that same imported keymap.
+describe("a pairing does not own its halves", () => {
+	const MAIN = "go60+import:go60-36";
+	const MIXED = "shared:3mztdpsa3ac22+import:go60-36";
+	const OLD = sharedKey("3mztdpsa3ac22");
+	const boards = [{ id: "shared:3mztdpsa3ac22" }, { id: "shared:3n3lq3u2qis2s" }];
+	const maps = [{ id: "import:go60-36" }, { id: "shared:3mztdpsa3ac22" }, { id: "shared:3n3lq3u2qis2s" }];
+	const layoutRecords = ["3mztdpsa3ac22", "3n3lq3u2qis2s"];
+	const plan = (key: string, otherKeys: string[]) => deletionPlan({ key, otherKeys, boards, maps, layoutRecords });
+
+	it("never takes the imported keymap, and keeps a shared board another pairing still uses", () => {
+		expect(plan(MIXED, [MAIN, MIXED, OLD])).toEqual({ boardId: undefined, mapId: undefined, layoutRkeys: [] });
+	});
+
+	it("keeps the shared board and its PDS record while the mixed pairing still names them", () => {
+		expect(plan(OLD, [MAIN, MIXED, OLD])).toEqual({ boardId: undefined, mapId: "shared:3mztdpsa3ac22", layoutRkeys: [] });
+	});
+
+	it("takes the board, the keymap and the layout record with the last pairing that names them, in either order", () => {
+		expect(plan(OLD, [MAIN, OLD])).toEqual({ boardId: "shared:3mztdpsa3ac22", mapId: "shared:3mztdpsa3ac22", layoutRkeys: ["3mztdpsa3ac22"] });
+		expect(plan(MIXED, [MAIN, MIXED])).toEqual({ boardId: "shared:3mztdpsa3ac22", mapId: undefined, layoutRkeys: ["3mztdpsa3ac22"] });
+	});
+
+	it("leaves a layout record alone when the PDS does not hold it", () => {
+		expect(deletionPlan({ key: OLD, otherKeys: [MAIN], boards, maps, layoutRecords: [] }).layoutRkeys).toEqual([]);
+	});
+
+	it("the confirm sheet and the deletion follow the same plan", async () => {
+		const input = { key: MIXED, report: reportRow(MIXED, { progressRkey: "3n2mdwqgp3c2v" }), sessions: [session(MIXED, "s1")], boards, maps, otherKeys: [MAIN, MIXED, OLD], layoutRecords, activeKey: MAIN, mostUsedKey: MAIN };
+		const summary = deleteConfirmationSummary({ ...input, history: [], hasLocalStats: true, hasLocalSettings: true });
+		expect(summary).toMatchObject({ label: "shared 3mztdpsa3ac22 + go60-36", localBoardFile: false, localMapFile: false, pdsLayoutRkeys: [], pdsProgressRkey: "3n2mdwqgp3c2v", pdsSessionRkeys: ["s1"] });
+		const calls: string[] = [];
+		const note = (name: string) => (...args: unknown[]) => void calls.push([name, ...args].join(" "));
+		const result = await deletePairingRecords(input, {
+			deleteStats: note("deleteStats"), deleteSettings: note("deleteSettings"), loadHistory: async () => [], saveHistory: () => {},
+			deleteRecord: note("deleteRecord"), loadSyncState: async () => emptyState(), saveSyncState: () => {},
+			forgetGeometry: note("forgetGeometry"), forgetKeymap: note("forgetKeymap"), deleteBoard: note("deleteBoard"), deleteMap: note("deleteMap"),
+		});
+		expect(result.ok).toBe(true);
+		expect(calls).toEqual([`deleteStats ${MIXED}`, `deleteSettings ${MIXED}`, `deleteRecord ${PROGRESS} 3n2mdwqgp3c2v`, `deleteRecord ${SESSION} s1`]);
+	});
+
+	it("the pairing on screen counts as a user of its halves even when the report has no row for it", () => {
+		const summary = deleteConfirmationSummary({ key: OLD, report: reportRow(OLD), sessions: [], history: [], boards, maps, layoutRecords, hasLocalStats: false, hasLocalSettings: false, activeKey: "shared:3mztdpsa3ac22+qwerty", mostUsedKey: undefined });
+		expect(summary).toMatchObject({ localBoardFile: false, localMapFile: true, pdsLayoutRkeys: [] });
 	});
 });

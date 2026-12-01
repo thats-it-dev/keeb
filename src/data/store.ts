@@ -211,8 +211,9 @@ export async function mergeAndDelete(targetKey: string, orphanKey: string, merge
 /**
  * The one write path for a publish's carry: the local pairing's stats and settings move into the shared
  * identity, and the sync row is re-pointed behind them — outbox rows rewritten to the shared identity,
- * the orphan's layout-rkey/progress-rkey/progressSeen entries dropped, and the orphan's cached history
- * rows deleted. Like the delete contract, the PDS records are never deleted automatically.
+ * the orphan's progress-rkey/progressSeen entries dropped, and the orphan's cached history rows deleted.
+ * Its layout-rkey stays: that is what makes a second publish of the same local pairing rewrite the
+ * record it already has instead of minting a duplicate, so `mergedStats` must already hold the target's. Like the delete contract, the PDS records are never deleted automatically.
  */
 export async function carryPairing(targetKey: string, orphanKey: string, mergedStats: StatMap, carriedSettings: Settings | undefined): Promise<void> {
 	if (orphanKey === targetKey) return; // republish: the target identity IS the live key — nothing to move
@@ -231,7 +232,6 @@ export async function carryPairing(targetKey: string, orphanKey: string, mergedS
 			// The local pairing is gone; everything the sync row held about it goes with it, exactly as the
 			// delete contract purges. The PDS records themselves are never deleted automatically — the carry
 			// only re-points the local bookkeeping.
-			delete state.layoutRkeys[orphanKey];
 			delete state.progressRkeys[orphanKey];
 			if (state.progressSeen) delete state.progressSeen[orphanKey];
 			// The carry's local row is this device's freshest: the publish is the explicit local action, so

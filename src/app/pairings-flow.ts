@@ -17,6 +17,7 @@ export async function summarizePairing(input: {
 	pull: AccountPull | undefined;
 	activeKey: string;
 	mostUsedKey: string | undefined;
+	otherKeys: string[];
 }): Promise<PairingDeleteSummary> {
 	const [stats, settingsRaw, boards, maps, history] = await Promise.all([
 		loadStats(input.key), loadSettingsRaw(input.key), loadBoards(), loadMaps(), loadHistory(),
@@ -28,6 +29,8 @@ export async function summarizePairing(input: {
 		history,
 		boards,
 		maps,
+		otherKeys: input.otherKeys,
+		layoutRecords: (input.pull?.layouts ?? []).map((l) => l.rkey),
 		hasLocalStats: Object.keys(stats).length > 0,
 		hasLocalSettings: settingsRaw !== undefined,
 		activeKey: input.activeKey,
@@ -90,6 +93,7 @@ export class PairingsController {
 			pull,
 			activeKey: this.#deps.activeKey(),
 			mostUsedKey: this.report?.find((r) => r.isMostUsed)?.key,
+			otherKeys: (this.report ?? []).map((r) => r.key),
 		});
 		this.confirmingKey = key;
 		this.#deps.changed();
@@ -113,10 +117,10 @@ export class PairingsController {
 		const pull = this.#lastPull;
 		this.close();
 		let note: string;
-		const pds = (summary?.pdsLayoutRkey ? 1 : 0) + (summary?.pdsProgressRkey ? 1 : 0) + (summary?.pdsSessionRkeys.length ?? 0);
+		const pds = (summary?.pdsLayoutRkeys.length ?? 0) + (summary?.pdsProgressRkey ? 1 : 0) + (summary?.pdsSessionRkeys.length ?? 0);
 		const local = (summary?.localStatsRow ? 1 : 0) + (summary?.localSettingsRow ? 1 : 0) + (summary?.localHistoryRows ?? 0) + (summary?.localBoardFile ? 1 : 0) + (summary?.localMapFile ? 1 : 0);
 		try {
-			const { result } = await deletePairing({ key, report: row, pull, activeKey, mostUsedKey, deleteRecord: (c, r) => this.#deps.account.deleteRecord(c, r) });
+			const { result } = await deletePairing({ key, report: row, pull, activeKey, mostUsedKey, otherKeys: (this.report ?? []).map((r) => r.key), deleteRecord: (c, r) => this.#deps.account.deleteRecord(c, r) });
 			const label = summary?.label ?? labelFor(key);
 			note = result.ok
 				? `deleted ${label} — ${pds} PDS record${pds === 1 ? "" : "s"}, ${local} local row${local === 1 ? "" : "s"}`
@@ -166,6 +170,7 @@ export async function deletePairing(input: {
 	pull: AccountPull | undefined;
 	activeKey: string;
 	mostUsedKey: string | undefined;
+	otherKeys: string[];
 	deleteRecord: (collection: string, rkey: string) => Promise<void>;
 }): Promise<{ result: DeletionResult }> {
 	const [boards, maps] = await Promise.all([loadBoards(), loadMaps()]);
@@ -178,6 +183,8 @@ export async function deletePairing(input: {
 			sessions: input.pull?.sessions ?? [],
 			boards,
 			maps,
+			otherKeys: input.otherKeys,
+			layoutRecords: (input.pull?.layouts ?? []).map((l) => l.rkey),
 		},
 		{
 			deleteStats,

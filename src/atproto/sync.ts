@@ -204,19 +204,7 @@ export class Sync {
 		try {
 			for (const item of queue) {
 				await put(this.s, SESSION, newKey(), sessionRecord(item.layout, item));
-				const rkey = state.progressRkeys[item.layout] ?? newKey();
-				const rec = progressRecord(item.layout, item.stats, nowMs);
-				await put(this.s, PROGRESS, rkey, rec);
-				state.progressRkeys[item.layout] = rkey;
-				// The record now holds exactly these numbers, and they are already in this device's stats. Saying
-				// so here is what stops the next pull from mistaking our own push for somebody else's evidence —
-				// and what stops a fold from being skipped because the local map moved on afterwards: this stores
-				// the bytes that went out, re-read the way a pull would read them, not a live reference to the
-				// caller's own object.
-				// The reader that folds a pull into its numbers writes the same field in the same transaction it
-				// saves them in (`applyRemoteProgress` in data/store.ts), so a fold cannot be applied twice by a
-				// reload landing in the middle of one.
-				state.progressSeen = { ...state.progressSeen, [item.layout]: fromProgressRecord(rec)?.stats ?? {} };
+				await this.#putProgress(state, item.layout, item.stats, nowMs);
 				sent.push(item);
 			}
 		} catch (err) {
@@ -229,6 +217,30 @@ export class Sync {
 		await this.store.save(state);
 		await this.#prune(cap);
 		return { sent: sent.length };
+	}
+
+	/** One layout's progress, outside a session: a publish moves typed numbers under a key the repo has never
+	 *  seen, and waiting for the next session to end would leave the account without them until then. */
+	async pushProgress(layout: string, stats: StatMap, nowMs: number): Promise<void> {
+		const state = await this.store.load();
+		await this.#putProgress(state, layout, stats, nowMs);
+		await this.store.save(state);
+	}
+
+	async #putProgress(state: SyncState, layout: string, stats: StatMap, nowMs: number): Promise<void> {
+		const rkey = state.progressRkeys[layout] ?? newKey();
+		const rec = progressRecord(layout, stats, nowMs);
+		await put(this.s, PROGRESS, rkey, rec);
+		state.progressRkeys[layout] = rkey;
+		// The record now holds exactly these numbers, and they are already in this device's stats. Saying
+		// so here is what stops the next pull from mistaking our own push for somebody else's evidence —
+		// and what stops a fold from being skipped because the local map moved on afterwards: this stores
+		// the bytes that went out, re-read the way a pull would read them, not a live reference to the
+		// caller's own object.
+		// The reader that folds a pull into its numbers writes the same field in the same transaction it
+		// saves them in (`applyRemoteProgress` in data/store.ts), so a fold cannot be applied twice by a
+		// reload landing in the middle of one.
+		state.progressSeen = { ...state.progressSeen, [layout]: fromProgressRecord(rec)?.stats ?? {} };
 	}
 
 	/** Delete one record. The caller reports the failure itself; a missing record is not an error. */
