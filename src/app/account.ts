@@ -3,10 +3,10 @@ import { Sync, type SharedLayoutRow, type SyncState } from "../atproto/sync.ts";
 import { keyChars, layoutRecord, SHARED_PREFIX, type SessionRow } from "../atproto/records.ts";
 import { allGeometries } from "../data/geometries.ts";
 import { allKeymaps } from "../data/keymaps.ts";
-import { applyRemoteProgress, layoutKey, loadSyncState, saveHistory, saveSyncState } from "../data/store.ts";
+import { applyRemoteProgress, carryPairing, layoutKey, loadStats, loadSyncState, saveHistory, saveSyncState, type Settings } from "../data/store.ts";
 import { adoptShared, sharedLayout, type Layouts } from "./boards.ts";
 import type { Geometry, Keymap } from "../keyboard/types.ts";
-import type { StatMap } from "../stats/stats.ts";
+import { mergeAll, type StatMap } from "../stats/stats.ts";
 
 /** The page as the account layer sees it: read what is on screen, write back what the repo said. */
 export type AccountHost = {
@@ -19,9 +19,7 @@ export type AccountHost = {
 	writeCurriculum(curriculum: { keyboardOrder?: boolean; realWords?: boolean }): void;
 	/** Re-read the current layout from storage; the engine holds its own copy of the stats. */
 	reload(): void;
-	/** Change the selection through the page, so the open session closes on the old layout first. */
-	pick(geometryId: string, keymapId: string): void;
-	/** Adopt a selection quietly, at boot or on Sync, where nothing is mid-session. Await it when the writes
+	/** Adopt a selection quietly, at boot, on Sync or on Publish. Await it when the writes
 	 *  that follow must land on the newly selected layout's row: the promise settles once its row is loaded. */
 	select(geometryId: string, keymapId: string): Promise<unknown> | void;
 	/** Close the session that is open, so its characters reach the repo. */
@@ -35,6 +33,17 @@ const syncStore = {
 	load: () => loadSyncState(),
 	// The store keeps one row; the spread is what makes it that row rather than a second one.
 	save: async (s: SyncState) => saveSyncState(s),
+};
+
+/** The fresh pull, plus the rkey maps the pull wrote into the store. Read-only: no adopt, no push. */
+export type AccountPull = {
+	settings: Partial<Settings>;
+	settingsAt: number;
+	progress: Record<string, StatMap>;
+	sessions: SessionRow[];
+	layouts: SharedLayoutRow[];
+	layoutRkeys: Record<string, string>;
+	progressRkeys: Record<string, string>;
 };
 
 /** The signed-in account, and the one line the sync layer is allowed to say out loud. */
@@ -116,7 +125,7 @@ export class Account {
 	}
 
 	/** Bring the account and this browser into line, in whichever direction each piece is newer. */
-	async syncNow(adapt = true): Promise<void> {
+	async syncNow(adapt = true, excludeLayouts: string[] = []): Promise<void> {
 		const sync = this.#sync;
 		if (!sync) return;
 		const h = this.host;
@@ -138,8 +147,11 @@ export class Account {
 			let adopted = read.layouts;
 			for (const row of layouts) adopted = await adoptShared(row, adopted);
 			if (adopted.boards.length !== read.layouts.boards.length || adopted.maps.length !== read.layouts.maps.length) h.writeLayouts(adopted);
-			await saveHistory(sessions);
-			h.writeSessions(sessions);
+			// A publish passes the orphan pairing as excluded: the pull carries its stale session rows from the
+			// record this device just replaced, and those must not come back down into the history cache.
+			const visible = sessions.filter((s) => !excludeLayouts.includes(s.layout));
+			await saveHistory(visible);
+			h.writeSessions(visible);
 			// Adopt first, not after the fold: the record may name the layout whose stats this device
 			// should read, so the fold has to run under the adopted key. On a plain boot (adapt=false) the
 			// layout is left alone, which is what keeps a reload from yanking the board mid-typing. And only
@@ -233,13 +245,54 @@ export class Account {
 			const withShared = await adoptShared({ rkey, layout } satisfies SharedLayoutRow, now.layouts);
 			if (withShared.boards.length !== now.layouts.boards.length || withShared.maps.length !== now.layouts.maps.length) this.host.writeLayouts(withShared);
 			const id = SHARED_PREFIX + rkey;
-			this.host.pick(id, id);
-			await this.syncNow(false);
+			const sharedKey = id + "+" + id;
+			const localKey = layoutKey(now.geometryId, now.keymapId);
+			// Republish: the target identity is already the live key — skip the move entirely.
+			// A second publish of the same local pairing lands on the record, and the row, of the first: the
+			// numbers already typed under the shared pairing are merged with, never replaced by, the local ones.
+			if (sharedKey !== localKey) {
+				await carryPairing(sharedKey, localKey, mergeAll(await loadStats(sharedKey), now.stats), { geometry: id, keymap: id, targetCpm: now.targetCpm, keyboardOrder: now.keyboardOrder, realWords: now.realWords });
+			}
+			// Await the load: the page shows the adopted layout, and the writes below — the session and the
+			// trailing sync — must land on its row.
+			await this.host.select(id, id);
+			// The open session closes under the shared pairing, so its record lands on that key — but only
+			// with numbers to carry; an empty session record is pointless to push.
+			if (Object.keys(this.host.read().stats).length) await this.host.endSession();
+			await this.syncNow(false, sharedKey === localKey ? [] : [localKey]);
 			this.note = "layout published";
+			// Progress only travels with a session; carried numbers with no session open would wait for the next one.
+			const carried = this.host.read().stats;
+			if (sharedKey !== localKey && Object.keys(carried).length) await sync.pushProgress(sharedKey, carried, Date.now()).catch((err: Error) => (this.note = `layout published · progress not sent: ${err.message}`));
 		} catch (err) {
 			this.note = `layout not published: ${(err as Error).message}`;
 		}
 		this.host.invalidate();
+	}
+
+	/** A fresh read-only pull against the PDS: the data, plus the rkey maps the pull wrote into the store. No adopt, no push. */
+	async readPull(): Promise<AccountPull> {
+		const sync = this.#sync;
+		if (!sync) return { settings: {}, settingsAt: 0, progress: {}, sessions: [], layouts: [], layoutRkeys: {}, progressRkeys: {} };
+		const pulled = await sync.pull();
+		// The pull saves the maps into the store; the maps read back here are what the saved row holds.
+		const state = await loadSyncState();
+		return {
+			settings: pulled.settings,
+			settingsAt: pulled.settingsAt,
+			progress: pulled.progress,
+			sessions: pulled.sessions,
+			layouts: pulled.layouts,
+			layoutRkeys: state.layoutRkeys,
+			progressRkeys: state.progressRkeys,
+		};
+	}
+
+	/** Delete one record. The caller reports the failure itself; a missing record is not an error. */
+	async deleteRecord(collection: string, rkey: string): Promise<void> {
+		const sync = this.#sync;
+		if (!sync) return;
+		await sync.deleteRecord(collection, rkey);
 	}
 
 	/** One practice session, queued for the repo. Returns the line the learner should be told. */

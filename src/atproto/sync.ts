@@ -4,7 +4,7 @@
 // on as if there were no network. And the local copy stays authoritative while you type — sync happens
 // around a session, never inside a keystroke, because a slow PDS must not show up as a slow typist.
 import { LAYOUT, PROGRESS, SESSION, SETTINGS } from "./lexicons.ts";
-import { clockSeconds, fromProgressRecord, fromSessionRecord, fromSettingsRecord, layoutFromRecord, newKey, progressRecord, pruneSessions, sessionRecord, settingsRecord, type LayoutRecord, type SessionRow, type SharedLayout } from "./records.ts";
+import { clockSeconds, fromProgressRecord, fromSessionRecord, fromSettingsRecord, layoutFromRecord, newKey, progressRecord, pruneSessions, sessionRecord, settingsRecord, SHARED_PREFIX, type LayoutRecord, type SessionRow, type SharedLayout } from "./records.ts";
 import type { Settings } from "../data/store.ts";
 import type { StatMap } from "../stats/stats.ts";
 import type { Session } from "./auth.ts";
@@ -120,6 +120,12 @@ export class Sync {
 		const fresh = await this.store.load();
 		fresh.lastPull = Math.round(Date.now() / 1000);
 		for (const [layout, rkey] of Object.entries(touched)) fresh.progressRkeys[layout] = rkey;
+		// Remember every shared record's rkey under the pair key it derives, so a publish of an adopted
+		// layout reuses the record instead of writing a near-duplicate of it.
+		for (const r of layouts) {
+			const rkey = rkeyOf(r.uri);
+			if (layoutFromRecord(r.value)) fresh.layoutRkeys[`${SHARED_PREFIX}${rkey}+${SHARED_PREFIX}${rkey}`] = rkey;
+		}
 		await this.store.save(fresh);
 		// A shared layout's identity is its rkey, and a tid sorts chronologically, so ordering by it gives the
 		// picker a stable order that two devices reach independently.
@@ -198,19 +204,7 @@ export class Sync {
 		try {
 			for (const item of queue) {
 				await put(this.s, SESSION, newKey(), sessionRecord(item.layout, item));
-				const rkey = state.progressRkeys[item.layout] ?? newKey();
-				const rec = progressRecord(item.layout, item.stats, nowMs);
-				await put(this.s, PROGRESS, rkey, rec);
-				state.progressRkeys[item.layout] = rkey;
-				// The record now holds exactly these numbers, and they are already in this device's stats. Saying
-				// so here is what stops the next pull from mistaking our own push for somebody else's evidence —
-				// and what stops a fold from being skipped because the local map moved on afterwards: this stores
-				// the bytes that went out, re-read the way a pull would read them, not a live reference to the
-				// caller's own object.
-				// The reader that folds a pull into its numbers writes the same field in the same transaction it
-				// saves them in (`applyRemoteProgress` in data/store.ts), so a fold cannot be applied twice by a
-				// reload landing in the middle of one.
-				state.progressSeen = { ...state.progressSeen, [item.layout]: fromProgressRecord(rec)?.stats ?? {} };
+				await this.#putProgress(state, item.layout, item.stats, nowMs);
 				sent.push(item);
 			}
 		} catch (err) {
@@ -223,6 +217,35 @@ export class Sync {
 		await this.store.save(state);
 		await this.#prune(cap);
 		return { sent: sent.length };
+	}
+
+	/** One layout's progress, outside a session: a publish moves typed numbers under a key the repo has never
+	 *  seen, and waiting for the next session to end would leave the account without them until then. */
+	async pushProgress(layout: string, stats: StatMap, nowMs: number): Promise<void> {
+		const state = await this.store.load();
+		await this.#putProgress(state, layout, stats, nowMs);
+		await this.store.save(state);
+	}
+
+	async #putProgress(state: SyncState, layout: string, stats: StatMap, nowMs: number): Promise<void> {
+		const rkey = state.progressRkeys[layout] ?? newKey();
+		const rec = progressRecord(layout, stats, nowMs);
+		await put(this.s, PROGRESS, rkey, rec);
+		state.progressRkeys[layout] = rkey;
+		// The record now holds exactly these numbers, and they are already in this device's stats. Saying
+		// so here is what stops the next pull from mistaking our own push for somebody else's evidence —
+		// and what stops a fold from being skipped because the local map moved on afterwards: this stores
+		// the bytes that went out, re-read the way a pull would read them, not a live reference to the
+		// caller's own object.
+		// The reader that folds a pull into its numbers writes the same field in the same transaction it
+		// saves them in (`applyRemoteProgress` in data/store.ts), so a fold cannot be applied twice by a
+		// reload landing in the middle of one.
+		state.progressSeen = { ...state.progressSeen, [layout]: fromProgressRecord(rec)?.stats ?? {} };
+	}
+
+	/** Delete one record. The caller reports the failure itself; a missing record is not an error. */
+	async deleteRecord(collection: string, rkey: string): Promise<void> {
+		await del(this.s, collection, rkey);
 	}
 
 	async #prune(cap: number): Promise<void> {

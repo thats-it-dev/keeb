@@ -3,6 +3,8 @@ import { signedInAccountControls } from "./account-group.ts";
 import { iconTrash, iconX } from "./icons.ts";
 import type { OrphanRef } from "../app/repair.ts";
 import type { Geometry, Keymap } from "../keyboard/types.ts";
+import type { PairingsReportRow } from "../app/pairings.ts";
+import { layoutKey } from "../data/store.ts";
 
 export type SettingsProps = {
 	/** The boards on screen: shipped and imported ones together, since either can be picked. */
@@ -53,6 +55,12 @@ export type SettingsProps = {
 	error: string | undefined;
 	/** Fold the orphan into the target the learner picked. Re-renders the lists afterwards. */
 	onRemapOrphan: (orphanKey: string) => void;
+	/** The pairings report, computed when the dialog opens — undefined until the first refresh lands. */
+	pairings?: PairingsReportRow[];
+	/** True while the report is being refreshed; the section shows a loading line meanwhile. */
+	pairingsLoading: boolean;
+	/** Ask the page to open the confirm sheet for one pairing. */
+	onRequestDelete: (key: string) => void;
 };
 
 /**
@@ -106,6 +114,10 @@ export function settingsDialog(p: SettingsProps) {
 				${p.boards.length ? html`<div class="full">${p.boards.map((b) => boardRow(b, `${b.keys.length} keys`, p.onRemoveBoard))}</div>` : nothing}
 				${p.maps.length ? html`<div class="full">${p.maps.map((m) => boardRow(m, "characters", p.onRemoveMap))}</div>` : nothing}
 				${p.error ? html`<p class="full warn">${p.error}</p>` : nothing}
+				<h3 class="group">layout pairings</h3>
+				${p.pairingsLoading ? html`<p class="full empty">loading pairings…</p>` : nothing}
+				${!p.pairingsLoading && (!p.pairings || p.pairings.length === 0) ? html`<p class="full empty">no layout pairings recorded yet</p>` : nothing}
+				${!p.pairingsLoading && p.pairings && p.pairings.length ? html`<div class="full pairings">${pairingsRows(p)}</div>` : nothing}
 				${p.orphans.length ? html`<div class="full">
 					<div class="label">orphaned progress — fold into a surviving layout</div>
 					${p.orphans.map((o) => {
@@ -126,6 +138,23 @@ export function settingsDialog(p: SettingsProps) {
 			</div>
 		</dialog>
 	`;
+}
+
+/** One pairings row per report row: a ghost Delete for anything the rules allow, a "most used" badge on the winner. */
+function pairingsRows(p: SettingsProps) {
+	const activeKey = layoutKey(p.geometryId, p.keymapId);
+	const mostUsedKey = p.pairings?.find((r) => r.isMostUsed)?.key;
+	return (p.pairings ?? []).map((row) => {
+		const canDelete = row.key !== activeKey && row.key !== mostUsedKey;
+		return html`<div class="pairing">
+			<div class="pairing-head">
+				<span class="pairing-label">${row.label}</span>
+				${row.isMostUsed ? html`<span class="badge">most used</span>` : nothing}
+				${canDelete ? html`<button class="btn ghost" aria-label=${`Delete ${row.label}`} @click=${() => p.onRequestDelete(row.key)}>Delete</button>` : nothing}
+			</div>
+			<span class="label">local ${row.localSamples} samples · PDS ${row.pdsProgressSamples} samples · ${row.pdsSessions} sessions · ${row.pdsChars} chars</span>
+		</div>`;
+	});
 }
 
 // showModal() and close() are imperative, so the reactive flag on the page drives them once per update.

@@ -73,6 +73,21 @@ export const appStyles = [
 		.sync { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 		.sync > .label { overflow-wrap: anywhere; }
 		.board { display: flex; align-items: center; gap: 10px; }
+		/* Layout pairings: one row per report row; the ghost Delete sits at the row's right edge. */
+		.pairings { display: grid; gap: 8px; padding: 6px 0 2px; border-top: 1px solid var(--line); }
+		.pairing { display: grid; gap: 3px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+		.pairings .pairing:last-child { border-bottom: 0; padding-bottom: 0; }
+		.pairing-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+		.pairing-label { font-weight: 600; overflow-wrap: anywhere; }
+		.pairing-head .badge { font-size: 0.72rem; }
+		.pairing-head .btn.ghost { margin-left: auto; font-size: 0.8rem; padding: 4px 10px; }
+		/* The kit's sheet body already carries its own chrome and padding; the panel inside must not double it. */
+		tk-sheet .panel { padding: 0; }
+		/* The delete-pairing sheet: two honest sections (local / PDS) over a filled action row. */
+		.sheet-sec { display: grid; gap: 4px; padding: 8px 0 4px; border-top: 1px solid var(--line); }
+		.sheet-lines { margin: 0; padding-left: 1.1em; font-size: 0.8rem; color: var(--text-secondary); display: grid; gap: 2px; }
+		.sheet-lines b { color: var(--text-primary); font-weight: 600; }
+		.sheet-actions { display: flex; gap: 8px; justify-content: flex-end; padding-top: 10px; }
 		.problems { margin: 0; padding-left: 1.1em; color: var(--accent); font-size: 0.85rem; }
 		/* Sign-in lives under its own group heading now; the note it earns stays beside it. */
 		/* The progress section is a pane section, so it is narrower than the page: tighter gaps, and the same
