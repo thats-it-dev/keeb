@@ -21,6 +21,8 @@ import { savedKeyboardVisible, setKeyboardVisible } from "./app/keyboard-visibil
 import { countItems, insightCards } from "./ui/insight-cards.ts";
 import { appStyles } from "./ui/app-styles.ts";
 import { settingsDialog, syncDialog } from "./ui/settings-dialog.ts";
+import { deletePairingDialog } from "./ui/delete-pairing-dialog.ts";
+import { PairingsController } from "./app/pairings-flow.ts";
 import { progressSection } from "./stats/progress-section.ts";
 import { boardNotice, lastKey, readout, routeHint } from "./ui/practice-line.ts";
 import { Account } from "./app/account.ts";
@@ -39,15 +41,12 @@ export class AppMain extends LitElement {
 	settingsOpen = false;
 	// Practice sessions as the PDS keeps them, cached in IndexedDB. Empty until something has synced.
 	sessions: SessionRow[] = [];
-	// Fake history for previews, switched on by ?demo=1. Generated per render and never stored anywhere:
-	// a preview visit must not be able to write a made-up session into a real repo or a real device.
+	// Fake history for previews (?demo=1), never stored — a preview must not write a made-up session into a real repo.
 	demo = demoFromUrl();
 	keymapId = savedSelection().k;
-	// Which letters the lesson hands out, and where it gets its words from. Both live in the stored
-	// settings; these are the reactive copies the page renders from.
+	// Which letters the lesson hands out and where it gets its words — stored settings, reactive copies for render.
 	keyboardOrder = false;
 	realWords = false;
-	// Layout files the learner imported, straight out of IndexedDB.
 	boards: Geometry[] = [];
 	maps: Keymap[] = [];
 	importProblems: string[] = [];
@@ -71,10 +70,6 @@ export class AppMain extends LitElement {
 		writeGoal: (cpm) => { this.targetCpm = cpm; this.#saveSettings(); },
 		writeCurriculum: (c) => { this.keyboardOrder = c.keyboardOrder ?? this.keyboardOrder; this.realWords = c.realWords ?? this.realWords; this.#saveSettings(); },
 		reload: () => void this.#load({ g: this.geometryId, k: this.keymapId }),
-		pick: (geometryId, keymapId) => {
-			this.#pick("g", geometryId);
-			this.#pick("k", keymapId);
-		},
 		select: (geometryId, keymapId) => { this.#selectLoad = geometryId !== this.geometryId || keymapId !== this.keymapId; const loading = this.#load({ g: geometryId, k: keymapId }); this.geometryId = geometryId; this.keymapId = keymapId; return loading; },
 		endSession: (): Promise<void> => this.#session.end(),
 		invalidate: () => {
@@ -83,7 +78,18 @@ export class AppMain extends LitElement {
 			this.requestUpdate();
 		},
 	});
-	// The practice session: what the counters read when it started, and the silence that closes it.
+	#pairings = new PairingsController({
+		account: this.#account,
+		activeKey: () => layoutKey(this.geometryId, this.keymapId),
+		changed: () => this.requestUpdate(),
+		onOrphans: () => void this.#orphans.refresh(),
+		onDeleted: (boards, maps, history, note) => {
+			this.boards = boards;
+			this.maps = maps;
+			this.sessions = history;
+			this.syncNote = note;
+		},
+	});
 	#session: SessionRecorder = new SessionRecorder({
 		read: () => ({ key: layoutKey(this.geometryId, this.keymapId), geometryId: this.geometryId, keymapId: this.keymapId, stats: this.stats, settings: this.settings, targetCpm: this.targetCpm }),
 		writeStats: (stats) => (this.stats = stats),
@@ -108,25 +114,24 @@ export class AppMain extends LitElement {
 	// Set when select() starts its own load, so the render it triggers does not start a second racing one.
 	#selectLoad = false;
 	override firstUpdated(): void {
-		// Stored boards and keymaps have to be registered before the saved selection is read, and the ids
-		// re-assigned afterwards: the field initializers called savedSelection() against an empty registry, so
-		// they hold the shipped defaults even when the stored choice says otherwise.
-		void loadLayouts().then((layouts) => {
+		// Boards and keymaps must be registered before the saved selection is read — field initializers
+		// ran against an empty registry and hold the shipped defaults.
+		void loadLayouts().then(async (layouts) => {
 			this.boards = layouts.boards;
 			this.maps = layouts.maps;
 			void this.#orphans.refresh();
 			const sel = savedSelection();
 			const moved = sel.g !== this.geometryId || sel.k !== this.keymapId;
+			// Suppress updated()'s reload and await the load: syncNow reads stats off the page, and a mid-load read sees none of it.
+			if (moved) this.#selectLoad = true;
 			this.geometryId = sel.g;
 			this.keymapId = sel.k;
-			// updated() reloads when an id changed; when nothing moved this is the only place that loads.
-			if (!moved) void this.#load(sel);
+			await this.#load(sel);
 			void this.#account.boot();
 			// Closing the tab ends a practice session; the browser gets one last look at it.
 			window.addEventListener("pagehide", () => void this.#session.end());
 		});
-		// Kept out of the call above on purpose. The lesson cannot start until that one resolves, and cached
-		// sessions are an add-on: a history store that rejects or stalls must never be why nobody can type.
+		// Kept out of the call above: cached history must never be why the lesson cannot start.
 		void loadHistory()
 			.then((sessions) => {
 				this.sessions = sessions;
@@ -149,7 +154,11 @@ export class AppMain extends LitElement {
 			if (this.#selectLoad) this.#selectLoad = false;
 			else void this.#load({ g: this.geometryId, k: this.keymapId });
 		}
-		if (changed.has("settingsOpen")) syncDialog(this.renderRoot, this.settingsOpen);
+		if (changed.has("settingsOpen")) {
+			syncDialog(this.renderRoot, this.settingsOpen);
+			if (!this.settingsOpen) this.#pairings.close();
+			else void this.#pairings.refresh();
+		}
 		if (this.ready && !this.#bound) {
 			window.addEventListener("keydown", this.#onKey);
 			window.addEventListener("keydown", this.#onEsc);
@@ -171,8 +180,7 @@ export class AppMain extends LitElement {
 		this.#session.seed(stored);
 		this.stats = stored;
 		this.targetCpm = this.settings.targetCpm;
-		// The switch is safe because ready was false for the whole await, which unmounts <tt-practice>: no
-		// keystroke can run to write another layout's stats here. If a load ever keeps the pane mounted, this needs a restart.
+		// Safe because ready stays false for the whole await, unmounting <tt-practice>: no keystroke writes the wrong layout's stats.
 		this.ready = true;
 	}
 
@@ -191,9 +199,7 @@ export class AppMain extends LitElement {
 		if (this.settingsOpen) return; // the modal owns the keyboard while it is up
 		const t = e.target as HTMLElement | null;
 		if (t && /^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName)) return;
-		// A held key is one intention, not twenty: the OS sends repeat:true keydowns at ~30/sec, and each one
-		// that passed through here charged an error to the target key and turned the letter the learner has
-		// not typed yet red. That reads as the line running ahead of the fingers.
+		// One held key is one intention, not twenty: a repeat would charge errors to the wrong key.
 		if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || (e.key.length !== 1 && e.key !== "Enter")) return;
 		e.preventDefault();
 		void this.#type(e.key);
@@ -239,16 +245,14 @@ export class AppMain extends LitElement {
 		this.#saveSettings();
 	}
 
-	// One place an edit reaches both stores. The fields plus the current ids ARE the row — spreading the old
-	// settings here is how a write during a layout adopt saved the layout being left into the new row.
+	// One place an edit reaches both stores: the fields plus the current ids ARE the row.
 	#saveSettings(): void {
 		this.settings = { geometry: this.geometryId, keymap: this.keymapId, targetCpm: this.targetCpm, keyboardOrder: this.keyboardOrder, realWords: this.realWords };
 		void saveSettings(layoutKey(this.geometryId, this.keymapId), this.settings);
 		void this.#account.settingsChanged();
 	}
 
-	// The file picker: what a layout file means is app/boards.ts's business, and this only says which list
-	// on screen the result belongs to.
+	// The file picker: what a layout file means is app/boards.ts's business.
 	async #upload(e: Event): Promise<void> {
 		const file = (e.target as HTMLInputElement).files?.[0];
 		if (!file) return;
@@ -269,7 +273,6 @@ export class AppMain extends LitElement {
 		void this.#orphans.refresh();
 	}
 
-	// One place where an imported or shared layout reaches the screen.
 	#applyLayout(change: LayoutChange): void {
 		if (change.problems) this.importProblems = change.problems;
 		if (change.boards) this.boards = change.boards;
@@ -290,13 +293,8 @@ export class AppMain extends LitElement {
 		const r = this.#resolved;
 		const geo = geometryById(this.geometryId);
 		const cards = paneCards({ geometryId: this.geometryId, keymapId: this.keymapId, demo: this.demo, sessions: this.sessions, targetCpm: this.targetCpm, resolved: this.#resolved });
-		// Once per render: the readout, the progress rows and the ring on the board all have to agree about
-		// which letter the lesson is built around, and three calls to #overview() would be three chances to
-		// disagree about the stats it reads.
+		// One call per render: the readout, the progress rows and the ring must agree about the focus key.
 		const o = this.ready ? this.#overview() : undefined;
-		// The insights panel is the kit shell's aside: a docked column from 900px, a drawer below it. The shell
-		// owns the folding, the drawer, the Escape key and the remembered choice (store-key); it starts open
-		// only on a branch preview, where the history section carries the only demo-sessions prompt.
 		return html`
 			<tk-shell store-key=${`${__APP_NAME__}:panels`} aside-label="Insights" ?aside-hidden=${!isPreviewHost(location.hostname, __APP_NAME__)}>
 				<div class="page">
@@ -329,7 +327,6 @@ export class AppMain extends LitElement {
 							onCurriculum: (part) => this.#curriculum(part),
 							onUpload: (e) => void this.#upload(e),
 							onHandle: (v) => (this.#account.handle = v),
-							// The account owns the three account actions; each leaves the learner's note on it.
 							onSignIn: () => void this.#account.signIn(),
 							onSignOut: () => void this.#account.signOut(),
 							onSync: () => void this.#account.syncNow(),
@@ -343,7 +340,11 @@ export class AppMain extends LitElement {
 								busy: this.#orphans.anyFolding,
 								error: this.#orphans.error,
 								onRemapOrphan: (key) => this.#orphans.remapFor(key, this.geometryId, this.keymapId, () => this.#load({ g: this.geometryId, k: this.keymapId })),
+							pairings: this.#pairings.report,
+							pairingsLoading: this.#pairings.loading,
+							onRequestDelete: (key) => void this.#pairings.request(key),
 						})}
+						${deletePairingDialog({ summary: this.#pairings.summary, onConfirm: () => void this.#pairings.confirm(), onCancel: () => this.#pairings.close() })}
 						<div class="col">
 							${o ? readout({ nowWpm: cpmToWpm(this.nowCpm), avgWpm: o.avgWpm, goalWpm: cpmToWpm(this.targetCpm), focusLabel: o.focusLabel, acc: this.#session.sessionAccuracy() ?? undefined }) : html`<div class="read"><span class="label">loading your progress…</span></div>`}
 							${dailyBar(dailyGoal(this.#tally.rows, Date.now(), this.#session.elapsed(), this.dailyGoalMin))}
@@ -371,16 +372,14 @@ export class AppMain extends LitElement {
 		`;
 	}
 
-	// The screen reads from the same derived numbers as the ladder, so "at goal" here and "unlocks next" in
-	// the engine cannot mean different things. One call per render; the model behind it is memoised.
+	// The screen reads from the same derived numbers as the ladder, so "at goal" and "unlocks next" cannot disagree.
 	#overview() {
 		const r = this.#resolved;
 		const l = ladder(r, this.stats, this.targetCpm, { keyboardOrder: this.keyboardOrder });
 		return overview(this.stats, this.targetCpm, routeRows(r), { unlocked: l.unlocked, next: l.next, focus: l.focus });
 	}
 
-	// Escape hides the docked column; the shell closes its own drawer on Escape, and the settings modal takes
-	// the key before it can reach either. Asking through the shell's event keeps the layout state in the kit.
+	// Escape hides the docked column; the settings modal keeps the key ahead of both.
 	#onEsc = (e: KeyboardEvent): void => {
 		if (e.key !== "Escape" || this.settingsOpen) return;
 		(this.renderRoot.querySelector(".page") as HTMLElement | null)?.dispatchEvent(new CustomEvent("tk-hide-panel", { detail: { panel: "aside" }, bubbles: true, composed: true }));

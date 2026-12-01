@@ -439,3 +439,14 @@ stamp, except each layouts row, which also carries one of two fixed kind labels 
 The button is offline-safe: it reads IndexedDB only and works signed out. A failure (a blocked
 clipboard, a store that rejects) is reported as a line in the dialog, never as an exception escaping
 the render path.
+
+## 17. Layout pairings (not from keybr)
+
+The settings dialog lists every layout pairing the device knows — every local stats/settings key plus every layout and progress record the PDS holds, merged by key — with the usage that is associated with it, so a learner can see which pairing is the one keeping pace.
+
+1. **Usage.** Usage is the sum of a pairing's local stats samples plus its PDS progress samples. Session counts are shown as context but never counted — a session's chars are the same strokes as the cumulative progress record, and counting both would double-count the same work.
+2. **The most-used rule.** The pairing with the highest usage wins; a tie breaks to the row that appears first in report order (usage descending, then key ascending); if no pairing has any usage, nothing is marked. The most-used pairing is never deleted.
+3. **The delete contract.** A non-most-used, non-active pairing offers a Delete button. The confirm sheet, before any deletion runs, shows, per pairing: local rows (stats, settings, history count, board/map files for shared pairings) and the exact PDS rkeys that will be deleted (layout record for shared pairings only, progress record, session rkeys from a fresh pull). Deleting a pairing removes: the local stats/settings/history rows; the shared pairing's local board/map files (imported layouts' files and rows are never deleted — other pairings may reference them); the PDS layout record (shared pairings only), the PDS progress record and the PDS session records; and the bookkeeping (progressSeen, progressRkeys, layoutRkeys and the outbox) so a later pull does not resurrect the deleted records. The most-used and active pairings are never deleted.
+4. **Publishing carries the local work forward.** Publishing a layout moves the local pairing's stats and settings into the adopted layout's identity (`shared:<rkey>+shared:<rkey>`) — moved, not duplicated — then selects the adopted layout with a fresh load, ends the live session under the adopted pairing so its record lands in the shared record, and syncs: the carried settings record (shared ids, carried values) and any queued sessions land under the shared pairing. A later pull must never show progress for the local pairing again. Republishing an already-shared layout is a no-carry republish: the local stats and settings are left alone, the carry is skipped, and only the settings record and (non-empty) session records are pushed under the shared pairing.
+
+`test/pairings.test.ts` pins 1–3, `test/account.test.ts`'s publish block pins 4.

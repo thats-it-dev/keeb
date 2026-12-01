@@ -91,6 +91,16 @@ export async function saveStats(key: string, stats: StatMap): Promise<void> {
 	await put(STATS, key, stats);
 }
 
+export async function deleteStats(key: string): Promise<void> {
+	const db = await open();
+	return new Promise((res, rej) => {
+		const tx = db.transaction(STATS, "readwrite");
+		tx.objectStore(STATS).delete(key);
+		tx.oncomplete = () => res();
+		tx.onerror = () => rej(tx.error);
+	});
+}
+
 /**
  * Fold one layout's progress record into this browser's numbers, exactly once.
  * The record on the PDS is a shared accumulator: it contains the numbers this device pushed, plus whatever
@@ -141,6 +151,16 @@ export async function saveSettings(key: string, s: Settings): Promise<void> {
 	await put(SETTINGS, key, s);
 }
 
+export async function deleteSettings(key: string): Promise<void> {
+	const db = await open();
+	return new Promise((res, rej) => {
+		const tx = db.transaction(SETTINGS, "readwrite");
+		tx.objectStore(SETTINGS).delete(key);
+		tx.oncomplete = () => res();
+		tx.onerror = () => rej(tx.error);
+	});
+}
+
 /** Every stats row this browser holds, laid out as `{ key, stats }`. Keys whose layout no longer exists
  *  are the orphans the repair flow offers to remap. */
 export async function loadStatsAll(): Promise<{ key: string; stats: StatMap }[]> {
@@ -183,6 +203,35 @@ export async function mergeAndDelete(targetKey: string, orphanKey: string, merge
 		tx.objectStore(STATS).delete(orphanKey);
 		tx.objectStore(SETTINGS).delete(orphanKey);
 		if (carriedSettings) tx.objectStore(SETTINGS).put({ layout: targetKey, value: carriedSettings });
+		tx.oncomplete = () => res();
+		tx.onerror = () => rej(tx.error);
+	});
+}
+
+/**
+ * The one write path for a publish's carry: the local pairing's stats and settings move into the shared
+ * identity, and the sync row is re-pointed behind them — outbox rows for the local pairing are rewritten
+ * to the shared one, and the stale local-pairing layout-rkey entry is dropped. Unlike mergeAndDelete this
+ * transaction also touches the sync row, because a publish owes the repo a consistent bookkeeping state.
+ */
+export async function carryPairing(targetKey: string, orphanKey: string, mergedStats: StatMap, carriedSettings: Settings | undefined): Promise<void> {
+	if (orphanKey === targetKey) return; // republish: the target identity IS the live key — nothing to move
+	const db = await open();
+	return new Promise((res, rej) => {
+		const tx = db.transaction([STATS, SETTINGS, SYNC], "readwrite");
+		if (Object.keys(mergedStats).length) tx.objectStore(STATS).put({ layout: targetKey, value: mergedStats });
+		tx.objectStore(STATS).delete(orphanKey);
+		tx.objectStore(SETTINGS).delete(orphanKey);
+		if (carriedSettings) tx.objectStore(SETTINGS).put({ layout: targetKey, value: carriedSettings });
+		const syncReq = tx.objectStore(SYNC).get(SYNC_KEY);
+		syncReq.onsuccess = () => {
+			const state = { ...emptySyncState(), ...((syncReq.result as SyncState | undefined) ?? {}) };
+			if (state.outbox.some((x) => x.layout === orphanKey))
+				state.outbox = state.outbox.map((x) => (x.layout === orphanKey ? { ...x, layout: targetKey } : x));
+			if (orphanKey in state.layoutRkeys) delete state.layoutRkeys[orphanKey];
+			tx.objectStore(SYNC).put({ key: SYNC_KEY, ...state });
+		};
+		syncReq.onerror = () => rej(syncReq.error);
 		tx.oncomplete = () => res();
 		tx.onerror = () => rej(tx.error);
 	});

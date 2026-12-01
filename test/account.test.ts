@@ -1,11 +1,14 @@
 // Which side wins a settings sync, with the page attached. The Sync here is real, over a fake PDS;
 // the host is a stand-in for app-main that records the order the account's write callbacks arrive in.
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LAYOUT, PROGRESS, SESSION, SETTINGS } from "../src/atproto/lexicons.ts";
 import { Sync, emptyState, type SyncState, type SyncStore } from "../src/atproto/sync.ts";
 import { Account, type AccountHost } from "../src/app/account.ts";
 import type { Session } from "../src/atproto/auth.ts";
-import { DEFAULT_SETTINGS } from "../src/data/store.ts";
+import { DEFAULT_SETTINGS, type Settings } from "../src/data/store.ts";
+import { GO60 } from "../src/data/go60.ts";
+import { keymapById } from "../src/data/keymaps.ts";
+import { resolve } from "../src/keyboard/resolve.ts";
 import { mergeAll, type StatMap } from "../src/stats/stats.ts";
 
 // syncNow caches pulled sessions into IndexedDB; there is none in a node test and this is not the
@@ -15,14 +18,35 @@ import { mergeAll, type StatMap } from "../src/stats/stats.ts";
 // own state, which is the honest shape of the real contract for an unseen fold (growth == remote).
 const foldKeys = vi.hoisted(() => [] as string[]);
 const foldState = vi.hoisted(() => ({ getStats: undefined as (() => StatMap) | undefined }));
+// Publish: the carry's target row, stashed so the page can turn over to the carried settings the way
+// the real IndexedDB load does — the test pins the contract, not IndexedDB.
+const carryCalls = vi.hoisted(() => [] as { targetKey: string; orphanKey: string; mergedStats: StatMap; carriedSettings: Settings | undefined }[]);
+const carryRows = vi.hoisted(() => new Map<string, Settings>());
+// The carry's per-test memStore state, pinned in each publish test before the publish: the mock applies
+// the real carryPairing's outbox/layoutRkeys effects against this object, so the phantom-purge and outbox
+// tests see exactly what the transaction writes. Rows are IndexedDB-only and left to the carryRows stash.
+const carryStore = vi.hoisted(() => ({ state: undefined as SyncState | undefined }));
 vi.mock("../src/data/store.ts", async (importOriginal) => {
 	const real = await importOriginal<typeof import("../src/data/store.ts")>();
 	return {
 		...real,
 		saveHistory: async () => undefined,
+		saveBoard: async () => undefined,
+		saveMap: async () => undefined,
 		applyRemoteProgress: async (key: string, remote: StatMap) => {
 			foldKeys.push(key);
 			return mergeAll(foldState.getStats?.() ?? {}, remote);
+		},
+		// The one mock the publish block pins: the real carryPairing's effects over the memStore state —
+		// outbox rows rewritten from the orphan to the target, the stale orphan layout-rkey dropped. The
+		// carried settings are stashed so the fake host's select lands them, as app-main's load would.
+		carryPairing: async (targetKey: string, orphanKey: string, mergedStats: StatMap, carriedSettings: Settings | undefined) => {
+			carryCalls.push({ targetKey, orphanKey, mergedStats, carriedSettings });
+			if (carriedSettings) carryRows.set(targetKey, carriedSettings);
+			const state = carryStore.state;
+			if (!state || orphanKey === targetKey) return;
+			if (state.outbox.some((x) => x.layout === orphanKey)) state.outbox = state.outbox.map((x) => (x.layout === orphanKey ? { ...x, layout: targetKey } : x));
+			if (orphanKey in state.layoutRkeys) delete state.layoutRkeys[orphanKey];
 		},
 	};
 });
@@ -101,7 +125,6 @@ function fakeHost(start: { geometry: string; keymap: string; targetCpm: number; 
 			persist();
 		},
 		reload: () => log.push("reload"),
-		pick: () => undefined,
 		select: (g, k) => {
 			state.geometryId = g;
 			state.keymapId = k;
@@ -109,7 +132,9 @@ function fakeHost(start: { geometry: string; keymap: string; targetCpm: number; 
 			// Like app-main, the row's load resolves after a storage trip: a write that skips awaiting
 			// select lands before these fields turn over, and lands the wrong layout's values on the new row.
 			return Promise.resolve().then(() => {
-				const row = rows[`${g}+${k}`];
+				const key = `${g}+${k}`;
+				const carried = carryRows.get(key);
+				const row = rows[key] ?? (carried ? { geometry: carried.geometry, keymap: carried.keymap, targetCpm: carried.targetCpm, keyboardOrder: carried.keyboardOrder, realWords: carried.realWords } : undefined);
 				state.targetCpm = row?.targetCpm ?? DEFAULT_SETTINGS.targetCpm;
 				state.keyboardOrder = row?.keyboardOrder ?? DEFAULT_SETTINGS.keyboardOrder;
 				state.realWords = row?.realWords ?? DEFAULT_SETTINGS.realWords;
@@ -280,5 +305,174 @@ describe("fresh login", () => {
 		expect(page.log).not.toContain("writeGoal"); // the failed adopt never writes
 		expect(foldKeys).toEqual(["corne+workman"]); // the fold still runs under the layout on screen
 		expect(page.state.stats.a?.samples).toBe(40); // the record's numbers, merged in
+	});
+});
+
+describe("publish", () => {
+	// The carry's per-test pins are cleared between tests so no state can leak from one test to the next.
+	beforeEach(() => {
+		carryCalls.length = 0;
+		carryRows.clear();
+		carryStore.state = undefined;
+	});
+
+	// The publish call site: the resolved keys of the layout on screen, exactly what app-main hands over.
+	const publishResolved = () => {
+		const r = resolve(GO60, keymapById("qwerty"));
+		return { g: GO60, keymap: keymapById("qwerty"), keys: r.keys.map((k) => ({ id: k.id, char: k.char })) };
+	};
+
+	it("carries the local pairing's stats into the shared identity, moved not duplicated", async () => {
+		carryCalls.length = 0;
+		const { session, puts } = fakePds({});
+		const store = memStore();
+		const page = fakeHost({ geometry: "go60", keymap: "qwerty", targetCpm: 240, keyboardOrder: true, realWords: false });
+		page.state.stats = { a: { ttMs16: 3000, bestMs16: 2500, samples: 8, errors: 1 }, b: { ttMs16: 900, bestMs16: 800, samples: 2, errors: 0 } };
+		const account = new Account(page.host, new Sync(session, store));
+		page.attach(account);
+		carryStore.state = store.state;
+		const { g, keymap, keys } = publishResolved();
+		await account.publish(g, keymap, keys);
+		const rkey = puts.find((p) => p.collection === LAYOUT)!.rkey;
+		const sharedKey = `shared:${rkey}+shared:${rkey}`;
+		expect(carryCalls).toHaveLength(1);
+		const carried = carryCalls[0]!;
+		expect(carried.targetKey).toBe(sharedKey);
+		expect(carried.orphanKey).toBe("go60+qwerty");
+		expect(carried.mergedStats).toEqual(page.state.stats);
+		expect(account.note).toBe("layout published");
+	});
+
+	it("carries the local pairing's settings into the shared identity, renamed to it", async () => {
+		carryCalls.length = 0;
+		const { session, puts } = fakePds({});
+		const store = memStore();
+		const page = fakeHost({ geometry: "go60", keymap: "qwerty", targetCpm: 240, keyboardOrder: true, realWords: false });
+		page.state.stats = { a: { ttMs16: 3000, bestMs16: 2500, samples: 8, errors: 1 } };
+		const account = new Account(page.host, new Sync(session, store));
+		page.attach(account);
+		carryStore.state = store.state;
+		const { g, keymap, keys } = publishResolved();
+		await account.publish(g, keymap, keys);
+		const rkey = puts.find((p) => p.collection === LAYOUT)!.rkey;
+		expect(carryCalls).toHaveLength(1);
+		expect(carryCalls[0]!.carriedSettings).toEqual({ geometry: `shared:${rkey}`, keymap: `shared:${rkey}`, targetCpm: 240, keyboardOrder: true, realWords: false });
+	});
+
+	it("ends the live session, and the session record lands under the shared pairing", async () => {
+		carryCalls.length = 0;
+		const { session, puts } = fakePds({});
+		const store = memStore();
+		const page = fakeHost({ geometry: "go60", keymap: "qwerty", targetCpm: 240, keyboardOrder: true, realWords: false });
+		page.state.stats = { a: { ttMs16: 3000, bestMs16: 2500, samples: 8, errors: 1 } };
+		const account = new Account(page.host, new Sync(session, store));
+		page.attach(account);
+		let ended = false;
+		// app-main's wiring: the open session closes, and its record goes out under the layout on screen.
+		page.host.endSession = async () => {
+			ended = true;
+			await account.pushSession({ chars: 120, errors: 3, ms: 9000, stats: page.state.stats });
+		};
+		carryStore.state = store.state;
+		const { g, keymap, keys } = publishResolved();
+		await account.publish(g, keymap, keys);
+		const rkey = puts.find((p) => p.collection === LAYOUT)!.rkey;
+		const sharedKey = `shared:${rkey}+shared:${rkey}`;
+		expect(ended).toBe(true);
+		const sessionPut = puts.find((p) => p.collection === SESSION);
+		expect(sessionPut).toBeDefined();
+		expect(sessionPut!.record.layout).toBe(sharedKey);
+	});
+
+	it("pushes the settings record with shared ids and carried values after publish", async () => {
+		carryCalls.length = 0;
+		const { session, puts } = fakePds({});
+		const store = memStore();
+		const page = fakeHost({ geometry: "go60", keymap: "qwerty", targetCpm: 240, keyboardOrder: true, realWords: false });
+		page.state.stats = { a: { ttMs16: 3000, bestMs16: 2500, samples: 8, errors: 1 } };
+		const account = new Account(page.host, new Sync(session, store));
+		page.attach(account);
+		carryStore.state = store.state;
+		const { g, keymap, keys } = publishResolved();
+		await account.publish(g, keymap, keys);
+		const rkey = puts.find((p) => p.collection === LAYOUT)!.rkey;
+		const sharedId = `shared:${rkey}`;
+		const settingsPuts = puts.filter((p) => p.collection === SETTINGS);
+		expect(settingsPuts).toHaveLength(1);
+		expect(settingsPuts[0]!.record).toMatchObject({ geometry: sharedId, keymap: sharedId, targetCpm: 240, keyboardOrder: true, realWords: false });
+	});
+
+	it("republish: the carry is skipped and the session lands under the shared pairing", async () => {
+		const { session, puts } = fakePds({});
+		const store = memStore();
+		store.state.layoutRkeys = { "shared:abc123+shared:abc123": "abc123" };
+		const page = fakeHost({ geometry: "shared:abc123", keymap: "shared:abc123", targetCpm: 300, keyboardOrder: true, realWords: false });
+		page.rows["shared:abc123+shared:abc123"] = { geometry: "shared:abc123", keymap: "shared:abc123", targetCpm: 300, keyboardOrder: true, realWords: false };
+		page.state.stats = { a: { ttMs16: 3000, bestMs16: 2500, samples: 8, errors: 1 } };
+		const account = new Account(page.host, new Sync(session, store));
+		page.attach(account);
+		page.host.endSession = async () => {
+			await account.pushSession({ chars: 120, errors: 3, ms: 9000, stats: page.state.stats });
+		};
+		carryStore.state = store.state;
+		const { g, keymap, keys } = publishResolved();
+		await account.publish(g, keymap, keys);
+		const sharedKey = "shared:abc123+shared:abc123";
+		expect(carryCalls).toHaveLength(0);
+		const sessionPut = puts.find((p) => p.collection === SESSION);
+		expect(sessionPut).toBeDefined();
+		expect(sessionPut!.record.layout).toBe(sharedKey);
+		expect(store.state.layoutRkeys[sharedKey]).toBe("abc123");
+		expect("go60+qwerty" in store.state.layoutRkeys).toBe(false);
+	});
+
+	it("republish with empty stats: no session or progress record, the settings record carries the shared ids", async () => {
+		const { session, puts } = fakePds({});
+		const store = memStore();
+		store.state.layoutRkeys = { "shared:abc123+shared:abc123": "abc123" };
+		const page = fakeHost({ geometry: "shared:abc123", keymap: "shared:abc123", targetCpm: 300, keyboardOrder: true, realWords: false });
+		page.rows["shared:abc123+shared:abc123"] = { geometry: "shared:abc123", keymap: "shared:abc123", targetCpm: 300, keyboardOrder: true, realWords: false };
+		page.state.stats = {};
+		const account = new Account(page.host, new Sync(session, store));
+		page.attach(account);
+		carryStore.state = store.state;
+		const { g, keymap, keys } = publishResolved();
+		await account.publish(g, keymap, keys);
+		expect(puts.filter((p) => p.collection === SESSION)).toEqual([]);
+		expect(puts.filter((p) => p.collection === PROGRESS)).toEqual([]);
+		const settingsPut = puts.find((p) => p.collection === SETTINGS);
+		expect(settingsPut).toBeDefined();
+		expect(settingsPut!.record).toMatchObject({ geometry: "shared:abc123", keymap: "shared:abc123", targetCpm: 300, keyboardOrder: true, realWords: false });
+	});
+
+	it("outbox rows are rewritten from the local pairing to the shared one", async () => {
+		const { session, puts } = fakePds({});
+		const store = memStore();
+		const page = fakeHost({ geometry: "go60", keymap: "qwerty", targetCpm: 240, keyboardOrder: true, realWords: false });
+		page.state.stats = { a: { ttMs16: 3000, bestMs16: 2500, samples: 8, errors: 1 } };
+		const account = new Account(page.host, new Sync(session, store));
+		page.attach(account);
+		store.state.outbox = [{ layout: "go60+qwerty", chars: 2, errors: 0, ms: 500, stats: { a: { ttMs16: 3000, bestMs16: 2500, samples: 8, errors: 1 } } }];
+		carryStore.state = store.state;
+		const { g, keymap, keys } = publishResolved();
+		await account.publish(g, keymap, keys);
+		const rkey = puts.find((p) => p.collection === LAYOUT)!.rkey;
+		const sharedKey = `shared:${rkey}+shared:${rkey}`;
+		const sessionPut = puts.find((p) => p.collection === SESSION);
+		expect(sessionPut).toBeDefined();
+		expect(sessionPut!.record.layout).toBe(sharedKey);
+	});
+
+	it("the local pairing's phantom layout-rkey is purged, nothing stale sticks", async () => {
+		const { session, puts } = fakePds({});
+		const store = memStore();
+		const page = fakeHost({ geometry: "go60", keymap: "qwerty", targetCpm: 240, keyboardOrder: true, realWords: false });
+		page.state.stats = { a: { ttMs16: 3000, bestMs16: 2500, samples: 8, errors: 1 } };
+		const account = new Account(page.host, new Sync(session, store));
+		page.attach(account);
+		carryStore.state = store.state;
+		const { g, keymap, keys } = publishResolved();
+		await account.publish(g, keymap, keys);
+		expect("go60+qwerty" in store.state.layoutRkeys).toBe(false);
 	});
 });

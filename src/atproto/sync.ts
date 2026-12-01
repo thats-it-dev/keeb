@@ -4,7 +4,7 @@
 // on as if there were no network. And the local copy stays authoritative while you type — sync happens
 // around a session, never inside a keystroke, because a slow PDS must not show up as a slow typist.
 import { LAYOUT, PROGRESS, SESSION, SETTINGS } from "./lexicons.ts";
-import { clockSeconds, fromProgressRecord, fromSessionRecord, fromSettingsRecord, layoutFromRecord, newKey, progressRecord, pruneSessions, sessionRecord, settingsRecord, type LayoutRecord, type SessionRow, type SharedLayout } from "./records.ts";
+import { clockSeconds, fromProgressRecord, fromSessionRecord, fromSettingsRecord, layoutFromRecord, newKey, progressRecord, pruneSessions, sessionRecord, settingsRecord, SHARED_PREFIX, type LayoutRecord, type SessionRow, type SharedLayout } from "./records.ts";
 import type { Settings } from "../data/store.ts";
 import type { StatMap } from "../stats/stats.ts";
 import type { Session } from "./auth.ts";
@@ -120,6 +120,12 @@ export class Sync {
 		const fresh = await this.store.load();
 		fresh.lastPull = Math.round(Date.now() / 1000);
 		for (const [layout, rkey] of Object.entries(touched)) fresh.progressRkeys[layout] = rkey;
+		// Remember every shared record's rkey under the pair key it derives, so a publish of an adopted
+		// layout reuses the record instead of writing a near-duplicate of it.
+		for (const r of layouts) {
+			const rkey = rkeyOf(r.uri);
+			if (layoutFromRecord(r.value)) fresh.layoutRkeys[`${SHARED_PREFIX}${rkey}+${SHARED_PREFIX}${rkey}`] = rkey;
+		}
 		await this.store.save(fresh);
 		// A shared layout's identity is its rkey, and a tid sorts chronologically, so ordering by it gives the
 		// picker a stable order that two devices reach independently.
@@ -223,6 +229,11 @@ export class Sync {
 		await this.store.save(state);
 		await this.#prune(cap);
 		return { sent: sent.length };
+	}
+
+	/** Delete one record. The caller reports the failure itself; a missing record is not an error. */
+	async deleteRecord(collection: string, rkey: string): Promise<void> {
+		await del(this.s, collection, rkey);
 	}
 
 	async #prune(cap: number): Promise<void> {
