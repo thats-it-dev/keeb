@@ -257,7 +257,7 @@ export class Account {
 			// The open session closes under the shared pairing, so its record lands on that key — but only
 			// with numbers to carry; an empty session record is pointless to push.
 			if (Object.keys(this.host.read().stats).length) await this.host.endSession();
-			await this.syncNow(false, [localKey]);
+			await this.syncNow(false, sharedKey === localKey ? [] : [localKey]);
 			this.note = "layout published";
 		} catch (err) {
 			this.note = `layout not published: ${(err as Error).message}`;

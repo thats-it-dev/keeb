@@ -65,6 +65,10 @@ const DID = "did:plc:example1234567890abcdefgh";
 
 function fakePds(rows: Record<string, { uri: string; value: Record<string, unknown> }[]>) {
 	const puts: { collection: string; rkey: string; record: Record<string, unknown> }[] = [];
+	// Copies of the seeded rows; every putRecord is appended here too, so a pull that runs after a push
+	// sees that push — the fake PDS behaves like a repo that actually stored the write.
+	const served: Record<string, { uri: string; value: Record<string, unknown> }[]> = {};
+	for (const [collection, list] of Object.entries(rows)) served[collection] = [...list];
 	const session: Session = {
 		did: DID,
 		async fetchHandler(pathname, init) {
@@ -72,12 +76,13 @@ function fakePds(rows: Record<string, { uri: string; value: Record<string, unkno
 			const path = full!.replace(/^\/xrpc\//, "");
 			if (path === "com.atproto.repo.listRecords") {
 				const params = Object.fromEntries(new URLSearchParams(query ?? ""));
-				return json({ records: rows[params.collection!] ?? [] });
+				return json({ records: served[params.collection!] ?? [] });
 			}
 			if (path === "com.atproto.repo.putRecord") {
 				const body = JSON.parse(String(init?.body)) as { collection: string; rkey: string; record: Record<string, unknown> };
 				puts.push(body);
-				return json({ uri: `${DID}/${body.rkey}` });
+				(served[body.collection] ??= []).push({ uri: `at://${DID}/${body.collection}/${body.rkey}`, value: body.record });
+				return json({ uri: `at://${DID}/${body.collection}/${body.rkey}` });
 			}
 			return json({}, 400);
 		},
@@ -439,6 +444,11 @@ describe("publish", () => {
 		expect(sessionPut!.record.layout).toBe(sharedKey);
 		expect(store.state.layoutRkeys[sharedKey]).toBe("abc123");
 		expect("go60+qwerty" in store.state.layoutRkeys).toBe(false);
+		// The republish has nothing to exclude: the fresh session record the publish just pushed must still
+		// land in the history cache and on the page, not be filtered out along with the orphan pairing's rows.
+		expect(savedHistory).toHaveLength(1);
+		expect(savedHistory[0]!.map((row) => row.layout)).toContain(sharedKey);
+		expect(page.state.sessions.map((row) => row.layout)).toContain(sharedKey);
 	});
 
 	it("republish with empty stats: no session or progress record, the settings record carries the shared ids", async () => {
@@ -566,6 +576,10 @@ describe("publish", () => {
 		// And the history cache the trailing sync wrote down agrees.
 		expect(savedHistory).toHaveLength(2);
 		expect(savedHistory[1]!.map((row) => row.layout)).not.toContain("go60+qwerty");
+		// Positive half: the live session the close pushed under the shared pairing still lands in the
+		// history cache and on the page — the exclusion must not reach the shared pairing's own records.
+		expect(page.sessionsWrites[1]!.map((row) => row.layout)).toContain(sharedKey);
+		expect(savedHistory[1]!.map((row) => row.layout)).toContain(sharedKey);
 		// The shared pairing's records still land: the live session the close pushed, under the shared pairing,
 		// and the settings record the trailing sync pushes with the shared ids and carried values.
 		const sessionPut = puts.find((p) => p.collection === SESSION && p.record.layout === sharedKey);
