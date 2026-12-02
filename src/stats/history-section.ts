@@ -38,7 +38,7 @@ export function historySection(p: HistoryProps) {
 		return html`
 			<div class="hist">
 				<h3>history · ${p.boardName}</h3>
-				<p class="demo-note">
+				<p class="notice alert">
 					<b>preview</b> No synced sessions yet.
 					<button class="link" @click=${() => p.onDemo(true)}>Show demo sessions</button>
 				</p>
@@ -59,7 +59,7 @@ export function historySection(p: HistoryProps) {
 		<div class="hist">
 			<h3>history · ${p.boardName}</h3>
 			${p.demo
-				? html`<p class="demo-note">
+				? html`<p class="notice alert">
 							<b>demo sessions</b> — nothing here is your progress, and none of it is stored or synced.
 							<button class="link" @click=${() => p.onDemo(false)}>Use real data</button>
 						</p>`

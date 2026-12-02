@@ -1,4 +1,5 @@
 import { LitElement, html, nothing } from "https://kit.thatsit.app/lit.js";
+import { toast } from "https://kit.thatsit.app/kit.js";
 import { allGeometries, geometryById } from "./data/geometries.ts";
 import { allKeymaps, keymapById } from "./data/keymaps.ts";
 import { layoutKey, loadHistory, loadSettings, loadStats, saveSettings, DEFAULT_SETTINGS, type Settings } from "./data/store.ts";
@@ -20,7 +21,7 @@ import { iconEye, iconEyeClosed, iconSettings } from "./ui/icons.ts";
 import { savedKeyboardVisible, setKeyboardVisible } from "./app/keyboard-visibility.ts";
 import { countItems, insightCards } from "./ui/insight-cards.ts";
 import { appStyles } from "./ui/app-styles.ts";
-import { settingsDialog, syncDialog } from "./ui/settings-dialog.ts";
+import { settingsDialog } from "./ui/settings-dialog.ts";
 import { deletePairingDialog } from "./ui/delete-pairing-dialog.ts";
 import { PairingsController } from "./app/pairings-flow.ts";
 import { progressSection } from "./stats/progress-section.ts";
@@ -34,7 +35,7 @@ import "./keyboard/view.ts";
 import "./lesson/practice.ts";
 import type { TtPractice } from "./lesson/practice.ts";
 export class AppMain extends LitElement {
-	static properties = { geometryId: { state: true }, keymapId: { state: true }, ready: { state: true }, lastId: { state: true }, routeChar: { state: true }, nowCpm: { state: true }, targetCpm: { state: true }, settingsOpen: { state: true }, sessions: { state: true }, demo: { state: true }, boards: { state: true }, maps: { state: true }, importProblems: { state: true }, did: { state: true }, syncNote: { state: true }, keyboardOrder: { state: true }, realWords: { state: true }, dailyGoalMin: { state: true }, keyboardVisible: { state: true } } as const;
+	static properties = { geometryId: { state: true }, keymapId: { state: true }, ready: { state: true }, lastId: { state: true }, routeChar: { state: true }, nowCpm: { state: true }, targetCpm: { state: true }, settingsOpen: { state: true }, sessions: { state: true }, demo: { state: true }, boards: { state: true }, maps: { state: true }, did: { state: true }, keyboardOrder: { state: true }, realWords: { state: true }, dailyGoalMin: { state: true }, keyboardVisible: { state: true } } as const;
 	static styles = appStyles;
 
 	geometryId = savedSelection().g;
@@ -49,11 +50,9 @@ export class AppMain extends LitElement {
 	realWords = false;
 	boards: Geometry[] = [];
 	maps: Keymap[] = [];
-	importProblems: string[] = [];
-	#orphans = new OrphanControl(() => this.requestUpdate());
+	#orphans = new OrphanControl(() => { if (this.#orphans.error) toast(this.#orphans.error, "error"); this.requestUpdate(); });
 	// Signed-in account; the one line the sync layer is allowed to say out loud. The account owns the truth.
 	did = "";
-	syncNote = "";
 	#tally = new DailyTally(() => this.requestUpdate());
 	dailyGoalMin = savedDailyGoalMin(); // this browser's slot, not per-layout settings: the minutes are device-wide
 	// This browser's slot, like the daily goal: the board's visibility is a display preference, not a curriculum one.
@@ -74,7 +73,7 @@ export class AppMain extends LitElement {
 		endSession: (): Promise<void> => this.#session.end(),
 		invalidate: () => {
 			this.did = this.#account.did;
-			this.syncNote = this.#account.note;
+			if (this.#account.note) toast(this.#account.note);
 			this.requestUpdate();
 		},
 	});
@@ -87,13 +86,13 @@ export class AppMain extends LitElement {
 			this.boards = boards;
 			this.maps = maps;
 			this.sessions = history;
-			this.syncNote = note;
+			if (note) toast(note);
 		},
 	});
 	#session: SessionRecorder = new SessionRecorder({
 		read: () => ({ key: layoutKey(this.geometryId, this.keymapId), geometryId: this.geometryId, keymapId: this.keymapId, stats: this.stats, settings: this.settings, targetCpm: this.targetCpm }),
 		writeStats: (stats) => (this.stats = stats),
-		note: (line) => (this.syncNote = line),
+		note: (line) => { if (line) toast(line); },
 		connected: (): boolean => this.#account.connected,
 		recordDay: (ms) => this.#tally.record(ms),
 		deliver: (session): Promise<{ sent?: number; error?: string }> => this.#account.pushSession(session),
@@ -155,7 +154,6 @@ export class AppMain extends LitElement {
 			else void this.#load({ g: this.geometryId, k: this.keymapId });
 		}
 		if (changed.has("settingsOpen")) {
-			syncDialog(this.renderRoot, this.settingsOpen);
 			if (!this.settingsOpen) this.#pairings.close();
 			else void this.#pairings.refresh();
 		}
@@ -274,7 +272,7 @@ export class AppMain extends LitElement {
 	}
 
 	#applyLayout(change: LayoutChange): void {
-		if (change.problems) this.importProblems = change.problems;
+		if (change.problems) change.problems.forEach((p) => toast(p, "error"));
 		if (change.boards) this.boards = change.boards;
 		if (change.maps) this.maps = change.maps;
 		if (change.geometryId) this.geometryId = change.geometryId;
@@ -300,8 +298,8 @@ export class AppMain extends LitElement {
 				<div class="page">
 					<tk-header aside-label="Insights" aside-badge=${String(countItems(cards))}>
 						<h1 slot="title">${__APP_HEADING__}</h1>
-						<button slot="actions" class="x" aria-pressed=${String(!this.keyboardVisible)} aria-label=${this.keyboardVisible ? "Hide keyboard" : "Show keyboard"} @click=${() => this.#toggleKeyboard()}>${this.keyboardVisible ? iconEye : iconEyeClosed}</button>
-						<button slot="actions" class="x" aria-label="Settings" aria-haspopup="dialog" .ariaExpanded=${this.settingsOpen ? "true" : "false"} @click=${() => (this.settingsOpen = true)}>${iconSettings}</button>
+						<button slot="actions" class="icon-btn" aria-pressed=${String(!this.keyboardVisible)} aria-label=${this.keyboardVisible ? "Hide keyboard" : "Show keyboard"} @click=${() => this.#toggleKeyboard()}>${this.keyboardVisible ? iconEye : iconEyeClosed}</button>
+						<button slot="actions" class="icon-btn" aria-label="Settings" aria-haspopup="dialog" .ariaExpanded=${this.settingsOpen ? "true" : "false"} @click=${() => (this.settingsOpen = true)}>${iconSettings}</button>
 					</tk-header>
 					<main>
 						${settingsDialog({
@@ -315,12 +313,10 @@ export class AppMain extends LitElement {
 							realWords: this.realWords,
 							did: this.did,
 							handle: this.#account.handle,
-							syncNote: this.syncNote,
 							boards: this.boards,
 							maps: this.maps,
-							problems: this.importProblems,
-							onClose: (open) => (this.settingsOpen = open),
-							onClick: this.#onDialogClick,
+							open: this.settingsOpen,
+							onClose: () => (this.settingsOpen = false),
 							onPick: (part, value) => this.#pick(part, value),
 							onGoal: (e) => this.#goal(e),
 							onDailyGoal: (e) => (this.dailyGoalMin = setDailyGoalMin(Number((e.target as HTMLInputElement).value)) ?? this.dailyGoalMin),
@@ -331,14 +327,13 @@ export class AppMain extends LitElement {
 							onSignOut: () => void this.#account.signOut(),
 							onSync: () => void this.#account.syncNow(),
 							onPublish: () => void this.#account.publish(geometryById(this.geometryId), keymapById(this.keymapId), r.keys.map((key) => ({ id: key.id, char: key.char }))),
-							onCopyDiagnostics: () => void copyDiagnostics().then((note) => { this.syncNote = note; this.requestUpdate(); }),
+							onCopyDiagnostics: () => void copyDiagnostics().then((note) => toast(note)),
 							onRemoveBoard: (id) => void this.#removeBoard(id),
 							onRemoveMap: (id) => void this.#removeMap(id),
 								orphans: this.#orphans.orphans,
 								orphanTargets: this.#orphans.targets,
 								onPickOrphanTarget: (key, part, value) => this.#orphans.pickTarget(key, part, value, { g: this.geometryId, k: this.keymapId }),
 								busy: this.#orphans.anyFolding,
-								error: this.#orphans.error,
 								onRemapOrphan: (key) => this.#orphans.remapFor(key, this.geometryId, this.keymapId, () => this.#load({ g: this.geometryId, k: this.keymapId })),
 							pairings: this.#pairings.report,
 							pairingsLoading: this.#pairings.loading,
@@ -368,6 +363,7 @@ export class AppMain extends LitElement {
 					${historyPane({ geometryId: this.geometryId, keymapId: this.keymapId, demo: this.demo, sessions: this.sessions, targetCpm: this.targetCpm, onDemo: (on) => this.#demo(on) })}
 					${insightCards(cards)}
 				</section>
+				<tk-toasts></tk-toasts>
 			</tk-shell>
 		`;
 	}
@@ -390,9 +386,5 @@ export class AppMain extends LitElement {
 		rememberDemoInUrl(on);
 	}
 
-	// Clicks on the ::backdrop land on the dialog element itself, not on its children.
-	#onDialogClick = (e: MouseEvent): void => {
-		if (e.target === this.renderRoot.querySelector("dialog")) this.settingsOpen = false;
-	};
 }
 customElements.define("app-main", AppMain);

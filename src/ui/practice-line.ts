@@ -25,8 +25,8 @@ export function readout(o: Readout) {
 
 // Imported boards are the user's own data, so they get a different note than our reconstructions.
 export function boardNotice(geo: Geometry) {
-	if (geo.id.startsWith("import:")) return html`<p class="warn row">Positions came from ${geo.source}. Compare the drawing with your board before trusting it.</p>`;
-	return geo.verified ? nothing : html`<p class="warn row">Positions for ${geo.name} are our reconstruction, not the vendor's file.</p>`;
+	if (geo.id.startsWith("import:")) return html`<p class="notice row">Positions came from ${geo.source}. Compare the drawing with your board before trusting it.</p>`;
+	return geo.verified ? nothing : html`<p class="notice row">Positions for ${geo.name} are our reconstruction, not the vendor's file.</p>`;
 }
 
 export function lastKey(r: Resolved, lastId: string) {

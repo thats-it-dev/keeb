@@ -26,7 +26,7 @@ describe("vite build", () => {
 		expect(html).toContain("data:image/png;base64,");
 		expect(html).toContain("https://kit.thatsit.app/kit.css");
 		expect(html).toContain('src="https://kit.thatsit.app/theme-init.js"');
-		expect(html).toContain('data-key="app:theme"');
+		expect(html).toContain('data-key="keeb:theme"');
 	});
 
 	it("puts the full name in the tab and the wordmark in the short labels", () => {

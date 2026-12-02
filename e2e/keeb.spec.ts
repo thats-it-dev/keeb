@@ -67,7 +67,7 @@ test("the same board re-maps when the keymap changes", async ({ page }) => {
 	await ready(page);
 	await page.locator("tk-header button[aria-label='Settings']").click(); // board and keymap live behind the settings modal
 	await page.locator("select").nth(1).selectOption("colemak-dh");
-	await page.locator("dialog [aria-label='Close settings']").click(); // typing resumes once it is closed
+	await page.getByRole("button", { name: "Close" }).click(); // typing resumes once it is closed
 	await expect(key(page, "L_C4R3")).toContainText("R"); // the key that used to be S
 	const wanted = await page.evaluate(() => {
 		const p = document.querySelector("app-main")!.shadowRoot!.querySelector("tt-practice") as unknown as { engine: { text: string; pending: string } };

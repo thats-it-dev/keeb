@@ -110,12 +110,12 @@ test("stats sit above the line, settings start hidden", async ({ page }) => {
 		return { readBottom: read.bottom, lineTop: line.top };
 	});
 	expect(boxes.readBottom).toBeLessThanOrEqual(boxes.lineTop); // metrics above the phrase
-	await expect(page.locator("dialog")).toBeHidden(); // board/keymap behind the settings modal
+	await expect(page.getByRole("dialog")).toBeHidden(); // board/keymap behind the settings modal
 	await page.locator("tk-header button[aria-label='Settings']").click();
-	await expect(page.locator("dialog")).toBeVisible();
-	await expect(page.locator("dialog .panel")).toBeVisible();
-	await page.locator("dialog [aria-label='Close settings']").click();
-	await expect(page.locator("dialog")).toBeHidden();
+	await expect(page.getByRole("dialog")).toBeVisible();
+	await expect(page.getByRole("dialog")).toBeVisible();
+	await page.getByRole("button", { name: "Close" }).click();
+	await expect(page.getByRole("dialog")).toBeHidden();
 });
 
 const geometry = (page: Page) =>
@@ -440,9 +440,9 @@ const ladderOrder = (page: Page) =>
 /** Flip a settings switch by its label, and wait for the page to act on it. */
 const setToggle = async (page: Page, label: string, on: boolean) => {
 	await page.getByRole("button", { name: "Settings" }).click();
-	const sw = page.locator("dialog").getByRole("switch", { name: label });
+	const sw = page.getByRole("switch", { name: label });
 	if (((await sw.getAttribute("aria-checked")) === "true") !== on) await sw.click();
-	await page.locator("dialog [aria-label='Close settings']").click();
+	await page.getByRole("button", { name: "Close" }).click();
 };
 
 test("the first line is built from six letters, and every word carries one of them", async ({ page }) => {
@@ -519,7 +519,7 @@ test("real words are a setting, and it survives a reload", async ({ page }) => {
 	await page.reload();
 	await ready(page);
 	await page.getByRole("button", { name: "Settings" }).click();
-	await expect(page.locator("dialog").getByRole("switch", { name: "use real words" })).toHaveAttribute("aria-checked", "true");
+	await expect(page.getByRole("switch", { name: "use real words" })).toHaveAttribute("aria-checked", "true");
 });
 
 test("keyboard order starts on the home row instead of the language's six", async ({ page }) => {

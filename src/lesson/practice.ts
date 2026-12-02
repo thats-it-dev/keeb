@@ -1,4 +1,5 @@
 import { LitElement, html, css } from "https://kit.thatsit.app/lit.js";
+import { sharedStyles } from "https://kit.thatsit.app/kit.js";
 import { press, start } from "../lesson/engine.ts";
 import { cpmFrom, type StatMap } from "../stats/stats.ts";
 import type { Resolved } from "../keyboard/resolve.ts";
@@ -7,7 +8,7 @@ import type { Resolved } from "../keyboard/resolve.ts";
 // view can highlight the key and the store can persist it.
 export class TtPractice extends LitElement {
 	static properties = { resolved: { type: Object }, targetCpm: { type: Number }, stats: { type: Object }, keyboardOrder: { type: Boolean }, realWords: { type: Boolean }, cursor: { state: true } };
-	static styles = css`
+	static styles = [sharedStyles, css`
 		/* keybr-style line: plain text, no box, no caret. Colour carries what is typed, wrong, next. */
 		.line { font-size: 1.5rem; line-height: 2.4; margin: 0; overflow-wrap: break-word; text-align: center; }
 		.hit { color: var(--text-primary); } /* completed: darkest grey, behind the cursor */
@@ -21,7 +22,7 @@ export class TtPractice extends LitElement {
 		.now { color: var(--text-muted); text-decoration: underline; text-decoration-color: var(--primary); text-decoration-thickness: 2px; text-underline-offset: 5px; }
 		.badnow { color: var(--accent); text-decoration: underline; text-decoration-color: var(--primary); text-decoration-thickness: 2px; text-underline-offset: 5px; } /* mistyped target: red + underline so cursor never vanishes */
 		:host { display: block; }
-	`;
+	`];
 	resolved?: Resolved;
 	targetCpm = 200;
 	stats: StatMap = {};

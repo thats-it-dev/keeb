@@ -134,8 +134,8 @@ test("?demo=1 draws a labelled curve and stores nothing", async ({ page }) => {
 	// The demo prompt lives in the history section, which lives in the pane. On a real branch preview the pane
 	// starts open; this is localhost, so the test folds it out by hand.
 	await openPane(page);
-	await expect(page.locator(".demo-note")).toContainText("demo sessions");
-	await expect(page.locator(".demo-note")).toContainText("nothing here is your progress");
+	await expect(page.locator(".notice")).toContainText("demo sessions");
+	await expect(page.locator(".notice")).toContainText("nothing here is your progress");
 	expect(await page.locator(".hist .wpm-chart .line.s1").getAttribute("d")).toContain("M");
 	// The claim that matters: generated per render, never written down. A preview must not be able to put a
 	// made-up session in a real repo or in this device's cache.
@@ -156,7 +156,7 @@ test("?demo=1 draws a labelled curve and stores nothing", async ({ page }) => {
 	);
 	expect(stored).toBe(0);
 	// Turning it off is reflected in the URL, so a reloaded preview cannot come back quietly faked.
-	await page.locator(".demo-note button", { hasText: "Use real data" }).click();
+	await page.locator(".notice button", { hasText: "Use real data" }).click();
 	await expect(page.locator(".hist")).toHaveCount(0);
 	expect(page.url()).not.toContain("demo");
 	await page.reload();
