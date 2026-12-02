@@ -363,8 +363,8 @@ export class AppMain extends LitElement {
 					${historyPane({ geometryId: this.geometryId, keymapId: this.keymapId, demo: this.demo, sessions: this.sessions, targetCpm: this.targetCpm, onDemo: (on) => this.#demo(on) })}
 					${insightCards(cards)}
 				</section>
-				<tk-toasts></tk-toasts>
 			</tk-shell>
+			<tk-toasts></tk-toasts>
 		`;
 	}
 

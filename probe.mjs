@@ -1,0 +1,10 @@
+import { chromium } from "@playwright/test";
+const browser = await chromium.launch();
+const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+page.on("console", m => console.log("console:", m.type(), m.text().slice(0,300)));
+page.on("pageerror", e => console.log("pageerror:", String(e).slice(0,600)));
+await page.goto("http://localhost:5173/", { waitUntil: "domcontentloaded" });
+await page.waitForTimeout(8000);
+console.log("defined:", await page.evaluate(() => customElements.get("app-main") !== undefined));
+console.log("shadows:", await page.evaluate(() => { const el = document.querySelector("app-main"); return el?.shadowRoot ? "has shadow " + el.shadowRoot.innerHTML.length : "no shadow " + el?.outerHTML.slice(0,200); }));
+await browser.close();
