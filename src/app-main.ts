@@ -50,7 +50,8 @@ export class AppMain extends LitElement {
 	realWords = false;
 	boards: Geometry[] = [];
 	maps: Keymap[] = [];
-	#orphans = new OrphanControl(() => { if (this.#orphans.error) toast(this.#orphans.error, "error"); this.requestUpdate(); });
+	#lastOrphanError: string | undefined;
+	#orphans = new OrphanControl(() => { const e = this.#orphans.error; if (e && e !== this.#lastOrphanError) { toast(e, "error"); this.#lastOrphanError = e; } else if (!e) this.#lastOrphanError = undefined; this.requestUpdate(); });
 	// Signed-in account; the one line the sync layer is allowed to say out loud. The account owns the truth.
 	did = "";
 	#tally = new DailyTally(() => this.requestUpdate());

@@ -113,7 +113,6 @@ test("stats sit above the line, settings start hidden", async ({ page }) => {
 	await expect(page.getByRole("dialog")).toBeHidden(); // board/keymap behind the settings modal
 	await page.locator("tk-header button[aria-label='Settings']").click();
 	await expect(page.getByRole("dialog")).toBeVisible();
-	await expect(page.getByRole("dialog")).toBeVisible();
 	await page.getByRole("button", { name: "Close" }).click();
 	await expect(page.getByRole("dialog")).toBeHidden();
 });
