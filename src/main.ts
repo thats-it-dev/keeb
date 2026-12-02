@@ -10,5 +10,6 @@ try {
 }
 if (kit) {
 	kit.trackViewport();
+	kit.watchTheme("app:theme");
 	if (import.meta.env.PROD && "serviceWorker" in navigator) void navigator.serviceWorker.register("/sw.js");
 }

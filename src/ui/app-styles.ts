@@ -37,6 +37,7 @@ export const appStyles = [
 		* but it lives in their component styles, not in sharedStyles, so it is declared here too.
 		* (.btn.ghost is NOT borderless — it keeps border-color: var(--border-color).) */
 		.x { display: grid; place-items: center; width: 36px; height: 36px; flex: none; border: 0; background: none; border-radius: var(--radius); color: var(--text-muted); }
+		.x svg { width: 18px; height: 18px; display: block; }
 		.x:hover { color: var(--text-primary); }
 		/* Two columns: the label sits against the left edge, the control against the right. */
 		.panel { display: grid; grid-template-columns: auto 1fr; gap: 14px 16px; align-items: center; padding: 16px 14px; }
@@ -87,7 +88,6 @@ export const appStyles = [
 		.sheet-sec { display: grid; gap: 4px; padding: 8px 0 4px; border-top: 1px solid var(--line); }
 		.sheet-lines { margin: 0; padding-left: 1.1em; font-size: 0.8rem; color: var(--text-secondary); display: grid; gap: 2px; }
 		.sheet-lines b { color: var(--text-primary); font-weight: 600; }
-		.sheet-actions { display: flex; gap: 8px; justify-content: flex-end; padding-top: 10px; }
 		.problems { margin: 0; padding-left: 1.1em; color: var(--accent); font-size: 0.85rem; }
 		/* Sign-in lives under its own group heading now; the note it earns stays beside it. */
 		/* The progress section is a pane section, so it is narrower than the page: tighter gaps, and the same
@@ -95,7 +95,7 @@ export const appStyles = [
 		.stats { width: 100%; display: grid; gap: 10px; }
 		.stats h3 { margin: 0; font-size: 0.8rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-muted); }
 		.card { display: grid; gap: 4px; padding: 12px 14px; border: 1px solid var(--border-color); border-radius: var(--radius); background: var(--code-bg); }
-		.empty { margin: 0; color: var(--text-muted); }
+		.empty { display: block; padding: 0; border: 0; text-align: left; margin: 0; color: var(--text-muted); }
 		/* Keys with no data get a chip, not a row: 40 empty bars would bury the 20 that mean something. */
 		.chips { display: inline-flex; gap: 4px; flex-wrap: wrap; }
 		.chip { display: inline grid; place-items: center; min-width: 1.5rem; padding: 1px 5px; border: 1px solid var(--border-color); border-radius: calc(var(--radius) / 2); font-size: 0.75rem; opacity: 0.75; }
