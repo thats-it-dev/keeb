@@ -55,6 +55,11 @@ describe("guardrails", () => {
 		} catch {}
 		expect(kitCss, "run `npm run kit-types` first; it fetches the kit's stylesheet into .kit/").not.toBe("");
 		const kit = new Set([...kitCss.matchAll(/--([A-Za-z][\w-]*)\s*:/g)].map((m) => m[1]));
+		try {
+			const api = JSON.parse(read(".kit/api.json")) as { cssProps?: string[] };
+			for (const p of api.cssProps ?? []) kit.add(p.replace(/^--/, ""));
+		} catch {}
+		for (const runtime of ["app-top", "app-h"]) kit.add(runtime);
 		const sources = [...files("src", /\.(?:ts|js|css|html)$/), "index.html"];
 		const unknown: string[] = [];
 		for (const f of sources) {

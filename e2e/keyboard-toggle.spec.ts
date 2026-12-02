@@ -13,10 +13,10 @@ const hint = (page: Page) => page.locator(".hint");
 const line = (page: Page) => page.locator("tt-practice .line");
 const hideBtn = (page: Page) => page.getByRole("button", { name: "Hide keyboard" });
 const showBtn = (page: Page) => page.getByRole("button", { name: "Show keyboard" });
-// The open and closed eye differ by the eye-closed path; asserting on it is what ties
+// The open and off eye differ by the kit's EYE_OFF_ICON slash path; asserting on it ties
 // the button's icon to the component's state.
 const closedEye = (page: Page, name: string) =>
-	page.locator(`button[aria-label="${name}"] svg path[d="m15 18l-.722-3.25M2 8a10.645 10.645 0 0 0 20 0m-2 7l-1.726-2.05M4 15l1.726-2.05M9 18l.722-3.25"]`);
+	page.locator(`button[aria-label="${name}"] svg path[d="m2 2 20 20"]`);
 
 test("hides and shows the keyboard, and the choice survives a reload", async ({ page }) => {
 	await page.goto("/");

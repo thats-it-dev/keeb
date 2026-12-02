@@ -20,7 +20,7 @@ export function deletePairingDialog(p: DeletePairingDialogProps) {
 	// A pairing does not own its halves: an imported file, or a shared one another pairing still uses, stays.
 	const file = (deleted: boolean) => (deleted ? "present — deleted" : "kept");
 	return html`
-		<tk-sheet heading="Delete pairing" .open=${s !== undefined} @tk-close=${p.onCancel}>
+		<tk-sheet size="sm" heading="Delete pairing" .open=${s !== undefined} @tk-close=${p.onCancel}>
 			${s ? html`<div class="panel">
 				<h3 class="group">Delete ${s.label}</h3>
 				${s.blocked ? html`<p class="full warn">This pairing cannot be deleted: ${s.blocked}.</p>` : nothing}
@@ -42,9 +42,9 @@ export function deletePairingDialog(p: DeletePairingDialogProps) {
 						<li>session records: <b>${s.pdsSessionRkeys.length}</b>${s.pdsSessionRkeys.length ? html` — ${s.pdsSessionRkeys.join(", ")}` : ""}</li>
 					</ul>
 				</div>
-				<div class="full row sheet-actions">
-					<button class="btn" ?disabled=${s.blocked !== undefined} @click=${p.onConfirm}>${iconTrash}<span>Delete</span></button>
+				<div class="full row-end">
 					<button class="btn ghost" @click=${p.onCancel}>Cancel</button>
+					<button class="btn danger" ?disabled=${s.blocked !== undefined} @click=${p.onConfirm}>${iconTrash}<span>Delete</span></button>
 				</div>
 			</div>` : nothing}
 		</tk-sheet>
