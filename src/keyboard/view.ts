@@ -1,4 +1,5 @@
 import { LitElement, html, css, nothing, svg } from "https://kit.thatsit.app/lit.js";
+import { sharedStyles } from "https://kit.thatsit.app/kit.js";
 import type { Resolved } from "./resolve.ts";
 import type { RouteView } from "./routes.ts";
 import type { RenderKey } from "./types.ts";
@@ -11,7 +12,7 @@ const PAD = 4;
 // Draws a resolved layout. Coordinates are already in 1/100 key units, so the SVG user unit is a hundredth.
 export class TtKeyboard extends LitElement {
 	static properties = { resolved: { type: Object }, active: { state: true }, missed: { state: true }, focusId: { state: true }, route: { type: Object } };
-	static styles = css`
+	static styles = [sharedStyles, css`
 		svg { display: block; width: 100%; height: auto; }
 		.k rect { fill: var(--bg); stroke: var(--border-color); stroke-width: 2; rx: 8; }
 		.k text { fill: var(--text-muted); font-size: 34px; text-anchor: middle; dominant-baseline: central; }
@@ -58,13 +59,13 @@ export class TtKeyboard extends LitElement {
 		 * wears its layer's name. */
 		.legend { display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; align-items: baseline; font-size: 0.72rem; color: var(--text-muted); margin-top: 4px; }
 		.legend .entry { display: inline-flex; gap: 5px; align-items: baseline; }
-		.legend .sw { width: 10px; height: 10px; border-radius: 3px; align-self: center; }
+		.legend .sw { width: 10px; height: 10px; border-radius: var(--radius); align-self: center; }
 		.legend .ly0 { background: var(--primary); }
 		.legend .ly1 { background: var(--chart-2); }
 		.legend .ly2 { background: var(--chart-3); }
 		.legend .ly3 { background: var(--chart-4); }
 		.legend .lyx { background: var(--text-secondary); }
-	`;
+	`];
 	resolved?: Resolved;
 	active = "";
 	missed = "";

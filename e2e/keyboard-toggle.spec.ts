@@ -72,7 +72,7 @@ test("hides and shows the keyboard, and the choice survives a reload", async ({ 
 test("the .x icon buttons do not repaint a background on hover", async ({ page }) => {
 	await page.goto("/");
 	await expect(line(page)).toBeVisible();
-	const buttons = page.locator("tk-header .x");
+	const buttons = page.locator("tk-header .icon-btn[slot=\"actions\"]");
 	await expect(buttons).toHaveCount(2);
 	for (let i = 0; i < 2; i += 1) {
 		const b = buttons.nth(i);
@@ -114,8 +114,8 @@ const importLayers = async (page: Page) => {
 	await page.goto("/");
 	await ready(page);
 	await page.getByRole("button", { name: "Settings" }).click();
-	await page.locator("dialog input[type=file]").setInputFiles(layersJson);
-	await page.getByLabel("Close settings").click();
+	await page.locator("tk-sheet input[type=file]").setInputFiles(layersJson);
+	await page.getByLabel("Close").click();
 	await ready(page);
 };
 

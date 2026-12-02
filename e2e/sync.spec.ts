@@ -13,10 +13,10 @@ const line = (page: Page) => page.locator("tt-practice .line");
 
 const openSettings = async (page: Page) => {
 	await page.getByRole("button", { name: "Settings" }).click();
-	await expect(page.locator("dialog")).toBeVisible();
+	await expect(page.getByRole("dialog")).toBeVisible();
 };
 
-const note = (page: Page) => page.locator("dialog .sync ~ .warn, dialog .warn").last();
+const note = (page: Page) => page.getByRole("status").last();
 
 test("signing in is offered, and is not required to type", async ({ page }) => {
 	await page.goto("/");

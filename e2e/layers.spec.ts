@@ -19,8 +19,8 @@ const importLayers = async (page: Page) => {
 	await page.goto("/");
 	await ready(page);
 	await page.getByRole("button", { name: "Settings" }).click();
-	await page.locator("dialog input[type=file]").setInputFiles(layersJson);
-	await page.getByLabel("Close settings").click();
+	await page.locator("tk-sheet input[type=file]").setInputFiles(layersJson);
+	await page.getByLabel("Close").click();
 	await ready(page);
 };
 

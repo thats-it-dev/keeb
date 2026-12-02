@@ -1,6 +1,6 @@
 import { html, nothing } from "https://kit.thatsit.app/lit.js";
 import { signedInAccountControls } from "./account-group.ts";
-import { iconTrash, iconX } from "./icons.ts";
+import { iconTrash } from "./icons.ts";
 import type { OrphanRef } from "../app/repair.ts";
 import type { Geometry, Keymap } from "../keyboard/types.ts";
 import type { PairingsReportRow } from "../app/pairings.ts";
@@ -22,12 +22,11 @@ export type SettingsProps = {
 	realWords: boolean;
 	did: string;
 	handle: string;
-	syncNote: string;
 	boards: Geometry[];
 	maps: Keymap[];
-	problems: string[];
+	/** Whether the sheet is open; the element owns the modal lifecycle off this one flag. */
+	open: boolean;
 	onClose: (open: boolean) => void;
-	onClick: (e: MouseEvent) => void;
 	onPick: (part: "g" | "k", value: string) => void;
 	onGoal: (e: Event) => void;
 	onDailyGoal: (e: Event) => void;
@@ -52,7 +51,6 @@ export type SettingsProps = {
 	onPickOrphanTarget: (orphanKey: string, part: "g" | "k", value: string) => void;
 	/** True while any fold is in flight; every row's button is disabled meanwhile. */
 	busy: boolean;
-	error: string | undefined;
 	/** Fold the orphan into the target the learner picked. Re-renders the lists afterwards. */
 	onRemapOrphan: (orphanKey: string) => void;
 	/** The pairings report, computed when the dialog opens — undefined until the first refresh lands. */
@@ -64,56 +62,44 @@ export type SettingsProps = {
 };
 
 /**
- * The settings modal: four named groups inside a dialog that scrolls its own content.
- *
- * Clicks on the ::backdrop land on the dialog element itself, not on its children, which is how the
- * dialog closes on a click outside — the caller owns that test, since it needs the element.
+ * The settings sheet: five named groups inside one scrollable sheet. The kit opens and closes it off the
+ * `.open` binding and fires `tk-close` for Escape and the backdrop.
  */
 export function settingsDialog(p: SettingsProps) {
-	const boardRow = (b: { id: string; name: string }, label: string, onRemove: (id: string) => void) =>
-		html`<div class="board"><span>${b.name}</span> <span class="label">${label}</span> <button class="x" aria-label=${`Remove ${b.name}`} @click=${() => onRemove(b.id)}>${iconTrash}</button></div>`;
+	const fileRow = (b: { id: string; name: string }, label: string, onRemove: (id: string) => void) =>
+		html`<div class="row"><div class="text"><span>${b.name}</span><small>${label}</small></div><div class="actions"><button class="icon-btn" aria-label=${`Remove ${b.name}`} @click=${() => onRemove(b.id)}>${iconTrash}</button></div></div>`;
 	return html`
-		<dialog @close=${() => p.onClose(false)} @click=${p.onClick} aria-label="Settings">
-			<div class="modal-head">
-				<span class="label">settings</span>
-				<button class="x" aria-label="Close settings" @click=${() => p.onClose(false)}>${iconX}</button>
-			</div>
-			<div class="panel">
+		<tk-sheet size="lg" heading="Settings" .open=${p.open} @tk-close=${() => p.onClose(false)}>
+			<div class="form">
 				<h3 class="group">keyboard</h3>
-				<label><span class="label">keyboard</span><select @change=${(e: Event) => p.onPick("g", (e.target as HTMLSelectElement).value)}>
-						${p.geometries.map((g) => html`<option value=${g.id} ?selected=${g.id === p.geometryId}>${g.name}</option>`)}
-					</select></label>
-				<label><span class="label">keymap</span><select @change=${(e: Event) => p.onPick("k", (e.target as HTMLSelectElement).value)}>
-						${p.keymaps.map((k) => html`<option value=${k.id} ?selected=${k.id === p.keymapId}>${k.name}</option>`)}
-					</select></label>
-				<label><span class="label">goal wpm</span><input type="number" min="15" max="120" step="5" .value=${String(p.goalWpm)} @change=${p.onGoal} /></label>
+				<label for="set-kb">keyboard</label><select id="set-kb" @change=${(e: Event) => p.onPick("g", (e.target as HTMLSelectElement).value)}>
+					${p.geometries.map((g) => html`<option value=${g.id} ?selected=${g.id === p.geometryId}>${g.name}</option>`)}
+				</select>
+				<label for="set-map">keymap</label><select id="set-map" @change=${(e: Event) => p.onPick("k", (e.target as HTMLSelectElement).value)}>
+					${p.keymaps.map((k) => html`<option value=${k.id} ?selected=${k.id === p.keymapId}>${k.name}</option>`)}
+				</select>
+				<label for="set-goal">goal wpm</label><input id="set-goal" type="number" min="15" max="120" step="5" .value=${String(p.goalWpm)} @change=${p.onGoal} />
 				<h3 class="group">practice</h3>
-				<label><span class="label">daily goal (min)</span><input type="number" min="0" max="240" step="5" .value=${String(p.dailyGoalMin)} @change=${p.onDailyGoal} /></label>
+				<label for="set-daily">daily goal (min)</label><input id="set-daily" type="number" min="0" max="240" step="5" .value=${String(p.dailyGoalMin)} @change=${p.onDailyGoal} />
 				<!-- The curriculum switches, in words a learner has, on kit switches (sharedStyles carries
 				     .switch): label left, control right, applied on the click. Both change what the next line
 				     contains, so neither belongs in a place you discover by accident. -->
-				<label class="full row"><span class="label" id="tt-kb-order">teach in keyboard order</span><button class="switch" role="switch" aria-checked=${String(p.keyboardOrder)} aria-labelledby="tt-kb-order" @click=${() => p.onCurriculum("keyboardOrder")}></button></label>
-				<label class="full row"><span class="label" id="tt-real-words">use real words</span><button class="switch" role="switch" aria-checked=${String(p.realWords)} aria-labelledby="tt-real-words" @click=${() => p.onCurriculum("realWords")}></button></label>
+				<label id="tt-kb-order">teach in keyboard order</label><button class="switch" role="switch" aria-checked=${String(p.keyboardOrder)} aria-labelledby="tt-kb-order" @click=${() => p.onCurriculum("keyboardOrder")}></button>
+				<label id="tt-real-words">use real words</label><button class="switch" role="switch" aria-checked=${String(p.realWords)} aria-labelledby="tt-real-words" @click=${() => p.onCurriculum("realWords")}></button>
 				<h3 class="group">account</h3>
-				<div class="full sync">
-					${p.did
-						? html`<span class="label">${p.did}</span>
-								${signedInAccountControls(p).map((c) => html`<button class="btn ghost" @click=${c.onClick}>${c.label}</button>`)}`
-						: html`<input
-									aria-label="atproto handle"
-									placeholder="you.bsky.social"
-									.value=${p.handle}
-									@input=${(e: Event) => p.onHandle((e.target as HTMLInputElement).value)}
-								/>
-								<button class="btn" @click=${p.onSignIn}>Sign in</button>`}
-				</div>
+				${p.did
+					? html`<div class="full sync">
+						<span class="label">${p.did}</span>
+						${signedInAccountControls(p).map((c) => html`<button class="btn ghost" @click=${c.onClick}>${c.label}</button>`)}
+					</div>`
+					: html`<label for="set-handle">atproto handle</label>
+					<input id="set-handle" aria-label="atproto handle" placeholder="you.bsky.social" .value=${p.handle} @input=${(e: Event) => p.onHandle((e.target as HTMLInputElement).value)} />
+					<div class="full"><button class="btn" @click=${p.onSignIn}>Sign in</button></div>`}
 				<div class="full"><button class="btn ghost" @click=${p.onCopyDiagnostics}>Copy diagnostics</button></div>
-				${p.syncNote ? html`<p class="full warn">${p.syncNote}</p>` : nothing}
 				<h3 class="group">layout files</h3>
-				<label><span class="label">layout file</span><input type="file" accept=".json,application/json" @change=${p.onUpload} /></label>
-				${p.boards.length ? html`<div class="full">${p.boards.map((b) => boardRow(b, `${b.keys.length} keys`, p.onRemoveBoard))}</div>` : nothing}
-				${p.maps.length ? html`<div class="full">${p.maps.map((m) => boardRow(m, "characters", p.onRemoveMap))}</div>` : nothing}
-				${p.error ? html`<p class="full warn">${p.error}</p>` : nothing}
+				<label for="set-upload">layout file</label><input id="set-upload" type="file" accept=".json,application/json" @change=${p.onUpload} />
+				${p.boards.length ? html`<div class="full rows">${p.boards.map((b) => fileRow(b, `${b.keys.length} keys`, p.onRemoveBoard))}</div>` : nothing}
+				${p.maps.length ? html`<div class="full rows">${p.maps.map((m) => fileRow(m, "characters", p.onRemoveMap))}</div>` : nothing}
 				<h3 class="group">layout pairings</h3>
 				${p.pairingsLoading ? html`<p class="full empty">loading pairings…</p>` : nothing}
 				${!p.pairingsLoading && (!p.pairings || p.pairings.length === 0) ? html`<p class="full empty">no layout pairings recorded yet</p>` : nothing}
@@ -134,9 +120,8 @@ export function settingsDialog(p: SettingsProps) {
 						</div>`;
 					})}
 				</div>` : nothing}
-				${p.problems.length ? html`<ul class="full problems">${p.problems.map((x) => html`<li>${x}</li>`)}</ul>` : nothing}
 			</div>
-		</dialog>
+		</tk-sheet>
 	`;
 }
 
@@ -155,12 +140,4 @@ function pairingsRows(p: SettingsProps) {
 			<span class="label">local ${row.localSamples} samples · PDS ${row.pdsProgressSamples} samples · ${row.pdsSessions} sessions · ${row.pdsChars} chars</span>
 		</div>`;
 	});
-}
-
-// showModal() and close() are imperative, so the reactive flag on the page drives them once per update.
-export function syncDialog(root: DocumentFragment | HTMLElement, open: boolean): void {
-	const dlg = root.querySelector("dialog") as HTMLDialogElement | null;
-	if (!dlg || dlg.open === open) return;
-	if (open) dlg.showModal();
-	else dlg.close();
 }

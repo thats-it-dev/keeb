@@ -1,4 +1,5 @@
 import { html, nothing } from "https://kit.thatsit.app/lit.js";
+import { toast } from "https://kit.thatsit.app/kit.js";
 import type { DailyGoal } from "../stats/daily.ts";
 
 /**
@@ -10,7 +11,7 @@ export function dailyBar(d: DailyGoal) {
 	if (d.goalMinutes <= 0) return nothing;
 	return html`
 		<div class="daily">
-			<tk-progress .value=${d.minutes} .max=${d.goalMinutes} label="today" unit="min"></tk-progress>
+			<tk-progress .value=${d.minutes} .max=${d.goalMinutes} label="today" unit="min" @tk-goal-reached=${() => toast("Daily goal reached")}></tk-progress>
 		</div>
 	`;
 }

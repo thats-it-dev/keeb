@@ -23,7 +23,7 @@ export function deletePairingDialog(p: DeletePairingDialogProps) {
 		<tk-sheet size="sm" heading="Delete pairing" .open=${s !== undefined} @tk-close=${p.onCancel}>
 			${s ? html`<div class="panel">
 				<h3 class="group">Delete ${s.label}</h3>
-				${s.blocked ? html`<p class="full warn">This pairing cannot be deleted: ${s.blocked}.</p>` : nothing}
+				${s.blocked ? html`<p class="notice">This pairing cannot be deleted: ${s.blocked}.</p>` : nothing}
 				<div class="full sheet-sec">
 					<span class="label">local</span>
 					<ul class="sheet-lines">

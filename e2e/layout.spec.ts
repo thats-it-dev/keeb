@@ -10,7 +10,7 @@ const keycapJson = fileURLToPath(new URL("../test/fixtures/go60-keycap.json", im
 // Which option is picked, in the nth select of the settings dialog (0 = keyboard, 1 = keymap).
 const selected = (page: Page, nth: number) =>
 	page.evaluate((n) => {
-		const sel = document.querySelector("app-main")!.shadowRoot!.querySelectorAll("dialog select")[n] as HTMLSelectElement;
+		const sel = document.querySelector("app-main")!.shadowRoot!.querySelectorAll("tk-sheet select")[n] as HTMLSelectElement;
 		return sel.selectedOptions[0]?.textContent ?? "";
 	}, nth);
 
@@ -21,7 +21,7 @@ const keycapLegend = (page: Page, id: string) =>
 const infoJson = fileURLToPath(new URL("../test/fixtures/go60-info.json", import.meta.url));
 
 const boardCount = (page: Page) => page.evaluate(() => document.querySelector("app-main")!.shadowRoot!.querySelector("tt-keyboard")!.shadowRoot!.querySelectorAll("g.k").length);
-const options = (page: Page) => page.evaluate(() => [...document.querySelector("app-main")!.shadowRoot!.querySelectorAll("dialog select")[0].options].map((o) => o.textContent));
+const options = (page: Page) => page.evaluate(() => [...document.querySelector("app-main")!.shadowRoot!.querySelectorAll("tk-sheet select")[0].options].map((o) => o.textContent));
 
 const ready = async (page: Page) => {
 	await expect(page.locator("tt-practice .line")).toBeVisible();
@@ -30,11 +30,11 @@ const ready = async (page: Page) => {
 
 const openSettings = async (page: Page) => {
 	await page.getByRole("button", { name: "Settings" }).click();
-	await expect(page.locator("dialog")).toBeVisible();
+	await expect(page.getByRole("dialog")).toBeVisible();
 };
 
 const upload = async (page: Page, path: string) => {
-	await page.locator("dialog input[type=file]").setInputFiles(path);
+	await page.locator("tk-sheet input[type=file]").setInputFiles(path);
 	await expect.poll(() => options(page).then((o) => o.length)).toBe(5);
 };
 
@@ -44,10 +44,10 @@ test("an uploaded layout becomes a selectable board", async ({ page }) => {
 	await openSettings(page);
 	await upload(page, infoJson);
 	expect(await options(page)).toContain("go60 info");
-	expect(await page.locator("dialog .board").textContent()).toContain("60 keys");
-	await page.getByLabel("Close settings").click();
+	expect(await page.locator("tk-sheet .rows .row").textContent()).toContain("60 keys");
+	await page.getByLabel("Close").click();
 	expect(await boardCount(page)).toBe(60); // the imported geometry is what now renders
-	await expect(page.locator(".warn")).toContainText("came from"); // and it says where the data came from
+	await expect(page.locator(".notice")).toContainText("came from"); // and it says where the data came from
 });
 
 test("an imported board is still the selected board after a reload", async ({ page }) => {
@@ -67,7 +67,7 @@ test("an imported keymap is still the selected keymap after a reload", async ({ 
 	await page.goto("/");
 	await ready(page);
 	await openSettings(page);
-	await page.locator("dialog input[type=file]").setInputFiles(keycapJson);
+	await page.locator("tk-sheet input[type=file]").setInputFiles(keycapJson);
 	await expect.poll(() => selected(page, 1)).toBe("go60 keycap");
 	await page.reload({ waitUntil: "networkidle" });
 	await ready(page);
@@ -82,12 +82,12 @@ test("a layout file for a board we do not have says so", async ({ page }) => {
 	await ready(page);
 	await openSettings(page);
 	const other = JSON.parse(readFileSync(keycapJson, "utf8")) as Record<string, unknown>;
-	await page.locator("dialog input[type=file]").setInputFiles({
+	await page.locator("tk-sheet input[type=file]").setInputFiles({
 		name: "glove80.json",
 		mimeType: "application/json",
 		buffer: Buffer.from(JSON.stringify({ ...other, keyboard: "glove80" })),
 	});
-	await expect(page.locator("dialog .problems li")).toContainText("glove80");
+	await expect(page.getByRole("status").last()).toContainText("glove80");
 	expect(await selected(page, 1)).toBe("QWERTY"); // nothing changed
 });
 
@@ -96,7 +96,7 @@ test("uploading the same file again replaces the board instead of duplicating it
 	await ready(page);
 	await openSettings(page);
 	await upload(page, infoJson);
-	await page.locator("dialog input[type=file]").setInputFiles(infoJson);
+	await page.locator("tk-sheet input[type=file]").setInputFiles(infoJson);
 	await expect.poll(() => options(page).then((o) => o.filter((n) => n === "go60 info").length)).toBe(1);
 });
 
@@ -105,8 +105,8 @@ test("a file that is not a layout says so, and changes nothing", async ({ page }
 	await ready(page);
 	await openSettings(page);
 	const before = await options(page);
-	await page.locator("dialog input[type=file]").setInputFiles({ name: "notes.json", mimeType: "application/json", buffer: Buffer.from('{"hello":"world"}') });
-	await expect(page.locator("dialog .problems li")).toContainText("layouts");
+	await page.locator("tk-sheet input[type=file]").setInputFiles({ name: "notes.json", mimeType: "application/json", buffer: Buffer.from('{"hello":"world"}') });
+	await expect(page.getByRole("status").last()).toContainText("layouts");
 	expect(await options(page)).toEqual(before);
 });
 
@@ -146,7 +146,7 @@ test("orphaned progress can be folded into the surviving layout", async ({ page 
 	await ready(page);
 	await openSettings(page);
 	await upload(page, infoJson);
-	await page.getByLabel("Close settings").click();
+	await page.getByLabel("Close").click();
 	await expect(page.locator("tt-practice .line")).toBeVisible();
 	// Type a few characters on the imported board so it has stats. The cursor comes from the engine,
 	// not the text, because the line re-renders as the lesson advances.
@@ -165,10 +165,10 @@ test("orphaned progress can be folded into the surviving layout", async ({ page 
 	await openSettings(page);
 	await page.getByLabel("Remove go60 info").click();
 	// The board is gone, but its stats row survives — and the dialog says so.
-	await expect(page.locator("dialog .full", { hasText: "orphaned progress" })).toBeVisible();
+	await expect(page.locator("tk-sheet .full", { hasText: "orphaned progress" })).toBeVisible();
 	// Remap with the default target: the shipped Go60, which is now selected.
 	await page.getByRole("button", { name: "Remap" }).click();
-	await expect(page.locator("dialog .full", { hasText: "orphaned progress" })).toHaveCount(0);
+	await expect(page.locator("tk-sheet .full", { hasText: "orphaned progress" })).toHaveCount(0);
 	// The folded numbers land on the target, and the orphan row is gone.
 	await expect.poll(() => statsFor(page, "go60+qwerty")).toBeGreaterThan(0);
 	await expect.poll(() => statsFor(page, "import:go60-info+qwerty")).toBe(0);
@@ -195,6 +195,6 @@ test("an orphan left by an earlier session is offered at boot", async ({ page })
 	await ready(page);
 	await openSettings(page);
 	// The boot scan found it: the row is offered with the raw key, and the Remap button is live.
-	await expect(page.locator("dialog .row", { hasText: "import:deleted-board+qwerty" })).toBeVisible();
+	await expect(page.locator("tk-sheet .row", { hasText: "import:deleted-board+qwerty" })).toBeVisible();
 	await expect(page.getByRole("button", { name: "Remap" })).toBeEnabled();
 });

@@ -7,7 +7,7 @@ Read this file before you edit anything. `README.md` covers the kit, layouts, th
 | When | Run |
 | --- | --- |
 | While changing code | `npm run typecheck && npm test` |
-| While splitting files or deleting dead code | `npm run guardrails` (line limit, package name, no e2e sleeps, knip; a few seconds) |
+| While splitting files or deleting dead code | `npm run guardrails` (package name, spec, kit tokens, no e2e sleeps, knip; a few seconds) |
 | While changing one screen | `npm run e2e:one -- e2e/<file>.spec.ts` (desktop only, one spec) |
 | Before every commit | `npm run verify` (typecheck, unit tests, lint, full e2e) |
 
@@ -71,8 +71,10 @@ Generated content (words, lines, puzzles, schedules) and anything that follows t
   files with the edit tool, never a whole-file write: `oldText` is the fewest unique lines that locate
   the change (usually 1-3), and `newText` repeats as few unchanged lines as possible. Read a file once
   and read only the lines you need (`offset`/`limit`) when you look again.
-- Files under `src/` stay under 400 lines; `npm test` fails otherwise. Split by responsibility:
-  `app-main.ts` only composes components, and each panel, chart or dialog is its own file.
+- One job per file. `app-main.ts` only composes components; each panel, chart, dialog, store, parser or rule set
+  is its own module under `src/<area>/`, with its tests in `test/`. Split a file when it takes on a second job, when
+  a change to one part means reading the rest, or when a helper would serve a second file: not to hit a number.
+  A long file that does one thing is fine. Deleting blank lines or comments to shorten a file is never a fix.
 - No unused exports or files; `npm run lint` (knip) fails otherwise. Delete dead code, don't keep it.
 - Comments say what the code does and why. Never tell the story of a bug, a measurement or an earlier
   version in a comment; that goes in the commit message. Delete a comment the code no longer matches.
@@ -88,14 +90,17 @@ Generated content (words, lines, puzzles, schedules) and anything that follows t
   `--shadow-color`, `--code-bg`, `--ring` (focus), `--underline-color`; charts `--chart-1` to `--chart-4`
   (series only). Shape and type: `--radius`, `--font-body`, `--font-display`, `--font-mono`. There is no
   `--tk-*` colour token. Light and dark values come with the token; never pick a colour per theme.
-- UI patterns: https://kit.thatsit.app/ is the design system, every token, class, component, pattern and icon
-  with its code. Before building a settings dialog, a form row, a switch, an icon button, a list with actions,
-  an empty state, a card or a notice, fetch that page and copy its pattern. A settings dialog or a confirm is
-  `tk-sheet` with the page's `.form` pattern inside (label left, control right); never a hand-built `<dialog>`.
-  The switch is `<button class="switch" role="switch" aria-checked aria-labelledby>`; an icon button is
-  `.icon-btn`; a goal bar is `tk-progress`; icons come from the kit (`SETTINGS_ICON`, `TRASH_ICON`,
-  `PENCIL_ICON`, `PLUS_ICON`, `X_ICON`, …, or `ICONS[name]`), never a pasted SVG. Never re-declare a kit class or
-  pattern in app CSS.
+- UI patterns: `~/.pi/agent/skills/thatsit-kit/SKILL.md` and https://kit.thatsit.app/ are the single source of truth.
+  `sharedStyles` already ships `.form`, `.card`, `.rows > .row`, `.empty`, `.notice`, `.kv`, `<details>`/`<summary>`,
+  `input[type="range"|"checkbox"|"radio"]`, `.btn.danger`, `.btn[aria-busy="true"]`, `.switch`, `.icon-btn`, `.status`,
+  `.row-end`. Never re-declare or collide with those classes (pick an app-prefixed class for custom widgets). Use
+  `<tk-sheet size="sm|md|lg">` for settings/dialogs, `<tk-confirm danger>` for destructive confirmations, `<tk-tabs>`
+  for tabs, `<tk-tailnet-only>` for off-tailnet screens, `<tk-progress @tk-goal-reached=${() => toast(...)}>` for goal
+  bars, `toast()` + `<tk-toasts>` for ALL transient alerts/action results (never inserted inline text),
+  `setTheme(pref, key?)`/`getTheme(key?)`/`watchTheme(key?)` with `"<app>:theme"`, and kit icons (`SETTINGS_ICON`,
+  `TRASH_ICON`, …, `ICONS[name]`). Omit `aside-badge` unless showing a real count (never `""` or `"•"`). Never put
+  `var(--bg)` text on `var(--primary)`, never shrink inputs/selects below `16px`, and never hand-build `<dialog>` or
+  paste raw SVGs. `npm run guardrails` and `e2e/app.spec.ts` (`checkKitInvariants`) enforce these automatically.
 - Accessibility: never convey state by colour alone, and never put `aria-live` on text that changes on
   every keystroke.
 
